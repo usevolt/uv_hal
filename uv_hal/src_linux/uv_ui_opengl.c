@@ -1915,6 +1915,73 @@ static bool renderer_is_software(void) {
 }
 
 
+// GLFW 3.4 platform selection. Spelled out rather than taken from glfw3.h,
+// because a binary built against GLFW 3.3 headers runs on machines that have
+// GLFW 3.4 installed, and has to make the choice there as well.
+#define GLFW34_PLATFORM				0x00050003
+#define GLFW34_ANY_PLATFORM			0x00060000
+#define GLFW34_PLATFORM_X11			0x00060004
+
+
+/// @brief: Initializes GLFW, on X11 whenever there is an X server.
+///
+/// GLFW 3.4 and newer pick their native Wayland backend in a Wayland
+/// session, and that makes EGL contexts. The distributions' GLEW is built for
+/// GLX, so X11 (XWayland in a Wayland session) is asked for when DISPLAY is
+/// set. If X11 cannot be opened after all, any platform is tried, which on a
+/// Wayland-only desktop is Wayland; glew_init() copes with that too.
+static bool glfw_init(void) {
+	bool ret;
+	int major = 0, minor = 0, rev = 0;
+
+	glfwGetVersion(&major, &minor, &rev);
+	bool selectable = ((major > 3) || ((major == 3) && (minor >= 4)));
+
+	if (selectable && (getenv("DISPLAY") != NULL)) {
+		glfwInitHint(GLFW34_PLATFORM, GLFW34_PLATFORM_X11);
+		ret = (glfwInit() == GLFW_TRUE);
+		if (!ret) {
+			printf("GLFW could not open X11, trying the other platforms\n");
+			glfwInitHint(GLFW34_PLATFORM, GLFW34_ANY_PLATFORM);
+			ret = (glfwInit() == GLFW_TRUE);
+		}
+	}
+	else {
+		ret = (glfwInit() == GLFW_TRUE);
+	}
+
+	return ret;
+}
+
+
+/// @brief: Loads the OpenGL functions for the current context with GLEW.
+///
+/// A GLX-built GLEW loads the GL functions first and only then looks for a
+/// GLX display. With an EGL context (GLFW on native Wayland) that last step
+/// fails with GLEW_ERROR_NO_GLX_DISPLAY although the GL functions, which are
+/// all this renderer uses, are already loaded. So that error is not fatal.
+static bool glew_init(void) {
+	bool ret = true;
+	GLenum err = glewInit();
+
+	if (err == GLEW_OK) {
+	}
+#ifdef GLEW_ERROR_NO_GLX_DISPLAY
+	else if (err == GLEW_ERROR_NO_GLX_DISPLAY) {
+		printf("GLEW: no GLX display, using the GL functions without GLX\n");
+	}
+#endif
+	else {
+		printf("GLEW init failed: %s\n",
+				(const char *) glewGetErrorString(err));
+		ret = false;
+	}
+	fflush(stdout);
+
+	return ret;
+}
+
+
 bool uv_ui_init(void) {
 	bool ret = true;
 	this->refresh = false;
@@ -1944,7 +2011,7 @@ bool uv_ui_init(void) {
 
 	printf("Initializing GLFW\n");
 	fflush(stdout);
-	if (!glfwInit()) {
+	if (!glfw_init()) {
 		ret = false;
 	}
 	else {
@@ -1993,7 +2060,7 @@ bool uv_ui_init(void) {
 			glfwSetWindowSizeCallback(this->window, &resize_callback);
 
 			// initialize GLEW
-			if (glewInit() == GLEW_OK) {
+			if (glew_init()) {
 				printf("OPENGL version %s\n", glGetString(GL_VERSION));
 
 				//This sets up the viewport so that the coordinates (0, 0)
@@ -2039,7 +2106,6 @@ bool uv_ui_init(void) {
 				glClear(GL_COLOR_BUFFER_BIT);
 			}
 			else {
-				printf("GLEW init failed\n");
 				ret = false;
 			}
 		}
