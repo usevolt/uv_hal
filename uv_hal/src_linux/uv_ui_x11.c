@@ -96,6 +96,10 @@ typedef struct {
 	cairo_surface_t *surface;
 	cairo_t *cairo;
 	bool pressed;
+	// set by every button press and cleared once uv_ui_get_touch_impl() has
+	// reported it, so a press released within the same poll (touchpad tap
+	// with tap-and-drag off) still shows up as pressed for one call
+	bool press_latched;
 	int32_t x;
 	int32_t y;
 	// accumulated mouse-wheel notches since the last uv_ui_get_scroll()
@@ -318,6 +322,7 @@ bool uv_ui_get_touch_impl(int16_t *x, int16_t *y) {
 		case ButtonPress:
 			if (e.xbutton.button == 1) {
 				this->pressed = true;
+				this->press_latched = true;
 				this->x = (int16_t) e.xbutton.x;
 				this->y = (int16_t) e.xbutton.y;
 //				printf("%i %i\n", this->x, this->y);
@@ -382,7 +387,8 @@ bool uv_ui_get_touch_impl(int16_t *x, int16_t *y) {
 		}
 	}
 
-	ret = this->pressed;
+	ret = this->pressed || this->press_latched;
+	this->press_latched = false;
 	*x = this->x;
 	*y = this->y;
 
@@ -810,6 +816,7 @@ bool uv_ui_init(void) {
 	int screen;
 
 	this->pressed = false;
+	this->press_latched = false;
 	this->x = 0;
 	this->y = 0;
 	this->scalex = 1.0;

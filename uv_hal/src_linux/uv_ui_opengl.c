@@ -147,6 +147,10 @@ typedef struct {
 	bool refresh;
 	bool resized;
 	bool pressed;
+	// set by every button press and cleared once uv_ui_get_touch_impl() has
+	// reported it, so a press released within the same poll (touchpad tap
+	// with tap-and-drag off) still shows up as pressed for one call
+	bool press_latched;
 	int32_t x;
 	int32_t y;
 	// accumulated mouse-wheel notches since the last uv_ui_get_scroll() (positive
@@ -622,7 +626,8 @@ bool uv_ui_get_touch_impl(int16_t *x, int16_t *y) {
 	// Poll for and process events
 	glfwPollEvents();
 
-	ret = this->pressed;
+	ret = this->pressed || this->press_latched;
+	this->press_latched = false;
 	*x = this->x;
 	*y = this->y;
 
@@ -1481,6 +1486,9 @@ static void cursor_position_callback(GLFWwindow* window, double xpos, double ypo
 
 static void mouse_button_callback(GLFWwindow* window, int button, int action, int mods) {
 	this->pressed = (action == GLFW_PRESS);
+	if (action == GLFW_PRESS) {
+		this->press_latched = true;
+	}
 }
 
 static void scroll_callback(GLFWwindow* window, double xoffset, double yoffset) {
@@ -1987,6 +1995,7 @@ bool uv_ui_init(void) {
 	this->refresh = false;
 	this->resized = false;
 	this->pressed = false;
+	this->press_latched = false;
 	this->x = 0;
 	this->y = 0;
 	this->scalex = 1.0;
