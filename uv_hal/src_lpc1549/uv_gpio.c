@@ -49,6 +49,10 @@ static uv_gpios_e int_pins[INT_COUNT] = { };
 void uv_gpio_interrupt_init(void (*callback_function)(uv_gpios_e)) {
 	memset(int_pins, 0, sizeof(int_pins));
 	callback = callback_function;
+	// PINTSEL registers live in the input mux. Its clock is disabled after
+	// boot, and writes to an unclocked block are ignored, which would leave
+	// every pin interrupt channel unconnected.
+	Chip_Clock_EnablePeriphClock(SYSCTL_CLOCK_MUX);
 	Chip_PININT_Init(LPC_GPIO_PIN_INT);
 }
 
