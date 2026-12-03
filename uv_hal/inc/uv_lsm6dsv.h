@@ -92,7 +92,13 @@ typedef enum {
 	LSM6DSV_STATE_OK,
 	/// @brief: The device stopped responding. The module tries to reinitialize
 	/// the device automatically.
-	LSM6DSV_STATE_FAULT
+	LSM6DSV_STATE_FAULT,
+	/// @brief: The device did not respond to (re)initialization, e.g. the
+	/// board has no IMU fitted. The module leaves the device alone from then
+	/// on: reinitializing blocks the caller for up to 100 ms, which would
+	/// stall its step task every CONFIG_LSM6DSV_TIMEOUT_MS. Only a new
+	/// uv_lsm6dsv_init call tries the device again.
+	LSM6DSV_STATE_OFFLINE
 } uv_lsm6dsv_state_e;
 
 

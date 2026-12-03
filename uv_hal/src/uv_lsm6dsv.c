@@ -528,6 +528,8 @@ uv_errors_e uv_lsm6dsv_init(uv_lsm6dsv_st *this, spi_e spi, spi_slaves_e ssel) {
 		this->state = LSM6DSV_STATE_OK;
 	}
 	else {
+		// no (usable) device: never touch it again, see LSM6DSV_STATE_OFFLINE
+		this->state = LSM6DSV_STATE_OFFLINE;
 	}
 #endif
 
@@ -539,7 +541,11 @@ void uv_lsm6dsv_step(uv_lsm6dsv_st *this, uint16_t step_ms) {
 #if !LSM6DSV_SIMULATED
 	uint8_t status = 0;
 
-	if (read_regs(this, REG_STATUS, &status, 1) &&
+	if (this->state == LSM6DSV_STATE_OFFLINE) {
+		// the device did not answer to configuration. Trying again would
+		// block this step cycle for up to RESET_TIMEOUT_MS every time.
+	}
+	else if (read_regs(this, REG_STATUS, &status, 1) &&
 			!(status & STATUS_RESERVED) &&
 			(status & (STATUS_XLDA | STATUS_GDA))) {
 		uint8_t data[DATA_LEN];
@@ -583,6 +589,7 @@ void uv_lsm6dsv_step(uv_lsm6dsv_st *this, uint16_t step_ms) {
 				this->state = LSM6DSV_STATE_OK;
 			}
 			else {
+				this->state = LSM6DSV_STATE_OFFLINE;
 			}
 		}
 	}
@@ -609,6 +616,9 @@ void uv_lsm6dsv_stat(uv_lsm6dsv_st *this) {
 		break;
 	case LSM6DSV_STATE_FAULT:
 		state_str = "FAULT";
+		break;
+	case LSM6DSV_STATE_OFFLINE:
+		state_str = "offline (not responding)";
 		break;
 	default:
 		state_str = "unknown";
