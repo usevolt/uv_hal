@@ -65,6 +65,8 @@
 /// an interface name may be (the kernel's IFNAMSIZ, including the terminator).
 #define CONFWINDOW_MAX_CAN_DEVS		10
 #define CONFWINDOW_IFNAME_LEN		16
+/// @brief: How often the configuration window looks for new CAN interfaces
+#define CONFWINDOW_CAN_POLL_MS		500
 
 
 static void key_callback(GLFWwindow* window,
@@ -181,9 +183,8 @@ typedef struct {
 	// configuration window that is shown when setting the settings
 	struct {
 		bool terminate;
-		// set when a virtual bus has just been created: the window is rebuilt
-		// so the CAN device list picks the new interface up
-		bool rebuild;
+		// time until the CAN device list is next checked for changes
+		uv_delay_st can_poll_delay;
 		uv_uidisplay_st display;
 		uv_uiobject_st *display_buffer[10];
 
@@ -379,15 +380,103 @@ static uint8_t confwindow_baud_index(uv_can_channels_e dev) {
 	return ret;
 }
 
+
+/// @brief: Reads the CAN interfaces this computer has right now into *names*
+/// and returns their count, which is always at least one: with no interfaces
+/// the only entry is "NONE".
+static uint8_t confwindow_read_can_devs(
+		char names[CONFWINDOW_MAX_CAN_DEVS][CONFWINDOW_IFNAME_LEN]) {
+	uint8_t count = 0;
+	memset(names, 0, CONFWINDOW_MAX_CAN_DEVS * CONFWINDOW_IFNAME_LEN);
+	// re-reads the interface list as a side effect, which is what makes a bus
+	// created a moment ago show up here
+	uv_can_set_baudrate(uv_can_get_dev(), uv_can_get_baudrate(uv_can_get_dev()));
+	// physical CAN interfaces first, then the virtual ones (vcan*, uvremote0),
+	// so the most relevant interfaces are at the top. Anything that is not a CAN
+	// interface is left out entirely - it could not carry frames anyway.
+	for (uint8_t pass = 0; pass < 2; pass++) {
+		for (int32_t i = 0;
+				(i < uv_can_get_device_count()) &&
+				(count < CONFWINDOW_MAX_CAN_DEVS); i++) {
+			const char *name = uv_can_get_device_name(i);
+			if (uv_can_device_is_can(name) &&
+					(uv_can_device_is_virtual(name) == (pass == 1))) {
+				snprintf(names[count], CONFWINDOW_IFNAME_LEN, "%s", name);
+				count++;
+			}
+			else {
+			}
+		}
+	}
+	if (count == 0) {
+		// nothing to choose from: say so rather than showing an empty button
+		strcpy(names[0], "NONE");
+		count = 1;
+	}
+	else {
+	}
+	return count;
+}
+
+
+/// @brief: Returns the index of *name* among the *count* listed CAN devices, or
+/// 0 if it isn't there.
+static uint8_t confwindow_find_can_dev(const char *name, uint8_t count) {
+	uint8_t ret = 0;
+	for (uint8_t i = 0; i < count; i++) {
+		if (strcmp(this->confwindow.can_listbutton_names[i], name) == 0) {
+			ret = i;
+		}
+		else {
+		}
+	}
+	return ret;
+}
+
+
+/// @brief: Brings the CAN device button up to date with the interfaces which
+/// exist now. Does nothing if neither they nor the selection have changed.
+///
+/// @param select: The interface to select, or NULL to keep the current one. If
+/// it doesn't exist (anymore), the first one is selected.
+static void confwindow_update_can_devs(const char *select) {
+	char names[CONFWINDOW_MAX_CAN_DEVS][CONFWINDOW_IFNAME_LEN];
+	char current[CONFWINDOW_IFNAME_LEN];
+	strcpy(current, this->confwindow.can_listbutton_names[
+			uv_uilistbutton_get_current_index(&this->confwindow.can_listbutton)]);
+	if (select == NULL) {
+		select = current;
+	}
+	else {
+	}
+
+	uint8_t count = confwindow_read_can_devs(names);
+	if ((memcmp(names, this->confwindow.can_listbutton_names, sizeof(names)) != 0) ||
+			(strcmp(select, current) != 0)) {
+		// the button's content points to these names
+		memcpy(this->confwindow.can_listbutton_names, names, sizeof(names));
+		this->confwindow.can_listbutton_count = count;
+		uv_uilistbutton_set_content(&this->confwindow.can_listbutton,
+				this->confwindow.can_listbutton_content, count);
+		uint8_t index = confwindow_find_can_dev(select, count);
+		uv_uilistbutton_set_current_index(&this->confwindow.can_listbutton, index);
+		if (strcmp(names[index], current) != 0) {
+			// another interface, another baudrate
+			uv_uilistbutton_set_current_index(&this->confwindow.baud_listbutton,
+					confwindow_baud_index(names[index]));
+		}
+		else {
+		}
+		uv_ui_refresh(&this->confwindow.can_listbutton);
+	}
+	else {
+	}
+}
+
 #endif
 
 
-/// @brief: Builds (or rebuilds) the configuration window's contents.
-///
-/// Separated from the loop below because creating a virtual CAN bus has to make
-/// the new interface selectable, and the device list is read once while the
-/// widgets are being made. Building it again is simpler, and more obviously
-/// correct, than reaching into a live listbutton to extend it.
+/// @brief: Builds the configuration window's contents.
 static void confwindow_build(const uv_uistyle_st *style) {
 	uv_uidisplay_init(&this->confwindow.display, this->confwindow.display_buffer,
 			UV_UIWINDOW_BUFFER_LEN(this->confwindow.display_buffer), style);
@@ -406,45 +495,14 @@ static void confwindow_build(const uv_uistyle_st *style) {
 	bb = uv_uistrlayout_find(&layout, "can");
 	// load the list of CAN devices
 #if CONFIG_CAN
-	uint32_t index = 0;
-	uint8_t count = 0;
-	// re-reads the interface list as a side effect, which is what makes a bus
-	// created a moment ago show up here
-	uv_can_set_baudrate(uv_can_get_dev(), uv_can_get_baudrate(uv_can_get_dev()));
-	// physical CAN interfaces first, then the virtual ones (vcan*, uvremote0),
-	// so the most relevant interfaces are at the top. Anything that is not a CAN
-	// interface is left out entirely - it could not carry frames anyway.
-	for (uint8_t pass = 0; pass < 2; pass++) {
-		for (int32_t i = 0;
-				(i < uv_can_get_device_count()) &&
-				(count < CONFWINDOW_MAX_CAN_DEVS); i++) {
-			const char *name = uv_can_get_device_name(i);
-			bool is_vcan = uv_can_device_is_virtual(name);
-			bool match = uv_can_device_is_can(name) &&
-					((pass == 0) ? !is_vcan : is_vcan);
-			if (match) {
-				strncpy(this->confwindow.can_listbutton_names[count], name,
-						CONFWINDOW_IFNAME_LEN - 1);
-				this->confwindow.can_listbutton_names[count]
-											 [CONFWINDOW_IFNAME_LEN - 1] = '\0';
-				this->confwindow.can_listbutton_content[count] =
-						this->confwindow.can_listbutton_names[count];
-				if (strcmp(name, uv_can_get_dev()) == 0) {
-					index = count;
-				}
-				count++;
-			}
-		}
+	uint8_t count = confwindow_read_can_devs(this->confwindow.can_listbutton_names);
+	for (uint8_t i = 0; i < CONFWINDOW_MAX_CAN_DEVS; i++) {
+		this->confwindow.can_listbutton_content[i] =
+				this->confwindow.can_listbutton_names[i];
 	}
-	if (count == 0) {
-		// nothing to choose from: say so rather than showing an empty button
-		strncpy(this->confwindow.can_listbutton_names[0], "NONE",
-				CONFWINDOW_IFNAME_LEN - 1);
-		this->confwindow.can_listbutton_content[0] =
-				this->confwindow.can_listbutton_names[0];
-		count = 1;
-	}
+	uint8_t index = confwindow_find_can_dev(uv_can_get_dev(), count);
 	this->confwindow.can_listbutton_count = count;
+	uv_delay_init(&this->confwindow.can_poll_delay, CONFWINDOW_CAN_POLL_MS);
 	uv_uilistbutton_init(&this->confwindow.can_listbutton,
 			this->confwindow.can_listbutton_content, count, index, style);
 	uv_uilistbutton_set_content_type_arrayofpointers(&this->confwindow.can_listbutton);
@@ -518,10 +576,6 @@ void uv_ui_confwindow_exec(const uv_uistyle_st *style) {
 		if (this->confwindow.terminate) {
 			break;
 		}
-		if (this->confwindow.rebuild) {
-			this->confwindow.rebuild = false;
-			confwindow_build(style);
-		}
 
 		usleep(step_ms * 1000);
 	}
@@ -567,9 +621,12 @@ static uv_uiobject_ret_e confwindow_step(void *me, uint16_t step_ms) {
 			// select the bus that was just made: it is what the user asked
 			// for, and it is almost certainly the one they want to use
 			uv_can_set_dev(name);
-			// rebuilt by the caller's loop, not here, because this runs from
-			// inside the window's own step
-			this->confwindow.rebuild = true;
+			confwindow_update_can_devs(name);
+			// suggest the next free name, so that pressing again makes another
+			char next[CONFWINDOW_IFNAME_LEN];
+			confwindow_next_vcan_name(next, sizeof(next));
+			uv_uitextedit_set_text(&this->confwindow.vcan_textedit, next);
+			uv_ui_refresh(&this->confwindow.vcan_status);
 		}
 		else {
 			snprintf(this->confwindow.vcan_status_str,
@@ -578,6 +635,14 @@ static uv_uiobject_ret_e confwindow_step(void *me, uint16_t step_ms) {
 			fflush(stdout);
 			uv_ui_refresh(&this->confwindow.vcan_status);
 		}
+	}
+	// interfaces come and go while the window is open: adapters are plugged in
+	// and virtual buses are created by other programs, too
+	if (uv_delay(&this->confwindow.can_poll_delay, step_ms)) {
+		uv_delay_init(&this->confwindow.can_poll_delay, CONFWINDOW_CAN_POLL_MS);
+		confwindow_update_can_devs(NULL);
+	}
+	else {
 	}
 #endif
 	if (uv_uibutton_clicked(&this->confwindow.ok_button)) {

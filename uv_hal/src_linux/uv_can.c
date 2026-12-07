@@ -392,7 +392,8 @@ bool uv_can_set_baudrate(uv_can_channels_e channel, unsigned int baudrate) {
 	this->dev_count = 0;
 	struct if_nameindex *ind, *indd = 0;
 	ind = indd = if_nameindex();
-	while(ind != NULL && ind->if_name != NULL) {
+	while(ind != NULL && ind->if_name != NULL &&
+			this->dev_count < DEV_COUNT_MAX) {
 		strcpy(this->devs[this->dev_count++], ind->if_name);
 		ind++;
 	}
@@ -503,6 +504,11 @@ static bool ifname_valid(const char *name) {
 /// Trying the silent options first means a machine set up for passwordless sudo
 /// never sees a prompt at all, and whatever went wrong is reported rather than
 /// swallowed — "nothing happened" is the worst possible answer.
+///
+/// sudo asking for the password on the terminal is the last resort, only for when
+/// there is no graphical prompt to be had. In a graphical session nobody is
+/// looking at the terminal, and waiting there would freeze the UI, for example
+/// after the user cancels the graphical prompt.
 static bool run_privileged(const char *inner, char *err, size_t err_len) {
 	const char *prefixes[3];
 	uint8_t n = 0;
@@ -513,12 +519,13 @@ static bool run_privileged(const char *inner, char *err, size_t err_len) {
 	}
 	else {
 		prefixes[n++] = "sudo -n ";
-		if (getenv("DISPLAY") != NULL) {
+		if (((getenv("DISPLAY") != NULL) || (getenv("WAYLAND_DISPLAY") != NULL)) &&
+				(system("command -v pkexec >/dev/null 2>&1") == 0)) {
 			prefixes[n++] = "pkexec ";
 		}
 		else {
+			prefixes[n++] = "sudo ";
 		}
-		prefixes[n++] = "sudo ";
 	}
 
 	char out[256] = { '\0' };
@@ -527,15 +534,27 @@ static bool run_privileged(const char *inner, char *err, size_t err_len) {
 		snprintf(cmd, sizeof(cmd), "%ssh -c '%s' 2>&1", prefixes[i], inner);
 		FILE *f = popen(cmd, "r");
 		if (f != NULL) {
-			// keep the last line: that is where ip puts its complaint
+			// keep the last line: that is where ip puts its complaint.
+			// The scheduler's tick interrupts the read (see popen_read_line()),
+			// which must not be taken for the end of the output: closing the
+			// pipe early loses the explanation and can kill the command.
 			char line[256];
-			while (fgets(line, sizeof(line), f) != NULL) {
-				line[strcspn(line, "\r\n")] = '\0';
-				if (line[0] != '\0') {
-					strncpy(out, line, sizeof(out) - 1);
-					out[sizeof(out) - 1] = '\0';
+			bool eof = false;
+			while (!eof) {
+				errno = 0;
+				if (fgets(line, sizeof(line), f) != NULL) {
+					line[strcspn(line, "\r\n")] = '\0';
+					if (line[0] != '\0') {
+						strcpy(out, line);
+					}
+					else {
+					}
+				}
+				else if (ferror(f) && (errno == EINTR)) {
+					clearerr(f);
 				}
 				else {
+					eof = true;
 				}
 			}
 			if (pclose(f) == 0) {
