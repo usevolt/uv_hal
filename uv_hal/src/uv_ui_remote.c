@@ -439,7 +439,14 @@ void uv_ui_remote_set_asset_provider(uv_ui_remote_asset_size_t size_callb,
 
 
 void uv_ui_remote_asset_requested(uint8_t kind, uint32_t id) {
-	bool placed = false;
+	// Already being sent, or about to be: the sink re-asks when a long transfer
+	// takes longer than it waits. Queued, it would be sent all over again the
+	// next time it is drawn.
+	bool placed = (this->tx_asset.active &&
+			(this->tx_asset.kind == kind) && (this->tx_asset.id == id)) ||
+			((this->pending_name != NULL) &&
+			(kind == UV_UI_REMOTE_ASSET_KIND_BITMAP) &&
+			(this->pending_id == id));
 	// already queued: asking twice for the same thing is normal, the sink
 	// re-asks until it has it
 	for (uint8_t i = 0; (i < CONFIG_UI_REMOTE_ASSET_REQ_MAX) && !placed; i++) {
@@ -472,6 +479,8 @@ void uv_ui_remote_asset_requested(uint8_t kind, uint32_t id) {
 	}
 
 	if (kind == UV_UI_REMOTE_ASSET_KIND_BITMAP) {
+		// (one already being sent moves on at the frame boundaries, so it is
+		// helped along by a redraw too)
 		// A bitmap can only be answered from inside the draw that uses it: that
 		// is the one moment its file name is in reach. A screen that has
 		// settled is not going to be drawn again by itself, so a request for
