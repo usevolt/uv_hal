@@ -116,7 +116,12 @@ void uv_solenoid_output_init(uv_solenoid_output_st *this,
 	this->driver_fault_count = 0;
 	uv_delay_end(&this->fault_delay);
 
-	uv_pid_init(&this->ma_pid, CONFIG_SOLENOID_MA_P, CONFIG_SOLENOID_MA_I, 0);
+	uv_pid_init(&this->ma_pid, CONFIG_SOLENOID_MA_P, CONFIG_SOLENOID_MA_I,
+			CONFIG_SOLENOID_MA_D);
+#if CONFIG_SOLENOID_MA_PI
+	this->pi_last_err = 0;
+	this->pi_frac = 0;
+#endif
 
 }
 
@@ -157,7 +162,12 @@ void uv_solenoid_output_step(uv_solenoid_output_st *this, uint16_t step_ms) {
 		// output is off for any reason
 		this->target = 0;
 		// reset PID controller just to make sure that it is always initialized correctly
-		uv_pid_init(&this->ma_pid, CONFIG_SOLENOID_MA_P, CONFIG_SOLENOID_MA_I, 0);
+		uv_pid_init(&this->ma_pid, CONFIG_SOLENOID_MA_P, CONFIG_SOLENOID_MA_I,
+				CONFIG_SOLENOID_MA_D);
+#if CONFIG_SOLENOID_MA_PI
+		this->pi_last_err = 0;
+		this->pi_frac = 0;
+#endif
 		// make sure dither doesn't remain in the output
 		if (this->dither_ampl > 0) {
 			this->dither_ampl *= -1;
@@ -265,15 +275,39 @@ void uv_solenoid_output_step(uv_solenoid_output_st *this, uint16_t step_ms) {
 				// direction's duty cycle to reach zero before it energizes the
 				// opposite solenoid, changing the direction of an output with
 				// nothing connected to it was delayed for that same time.
-				uv_pid_init(&this->ma_pid, CONFIG_SOLENOID_MA_P, CONFIG_SOLENOID_MA_I, 0);
+				uv_pid_init(&this->ma_pid, CONFIG_SOLENOID_MA_P, CONFIG_SOLENOID_MA_I,
+						CONFIG_SOLENOID_MA_D);
+#if CONFIG_SOLENOID_MA_PI
+				this->pi_last_err = 0;
+				this->pi_frac = 0;
+#endif
 				output = 0;
 			}
 			else {
+#if CONFIG_SOLENOID_MA_PI
+				// Incremental PI controller. The gains are in the same scale as
+				// in uv_pid_st, i.e. defined for a 20 ms step cycle, with P
+				// in 1/0x10000 and D in 1/0x1000 units.
+				int32_t pi_err = (int32_t) target_ma - (int32_t) current;
+				// the limit keeps the calculation below in 32 bits
+				LIMITS(pi_err, -5000, 5000);
+				this->pi_frac += pi_err *
+						(CONFIG_SOLENOID_MA_P * 20 / (int32_t) step_ms) +
+						(pi_err - this->pi_last_err) *
+						(CONFIG_SOLENOID_MA_D * 0x10 * 20 / (int32_t) step_ms);
+				this->pi_last_err = pi_err;
+				// apply whole duty cycle units, carry the rest over
+				int32_t pi_out = this->pi_frac / 0x10000;
+				this->pi_frac -= pi_out * 0x10000;
+
+				output = (int32_t) pwm_get + pi_out + this->dither_ampl / 2;
+#else
 				uv_pid_step(&this->ma_pid, step_ms, current);
 
 				output = (int32_t) pwm_get +
 					uv_pid_get_output(&this->ma_pid) +
 					this->dither_ampl / 2;
+#endif
 			}
 
 

@@ -40,13 +40,26 @@
 
 #if CONFIG_SOLENOID_OUTPUT
 
+/// @brief: Averaging count of the duty cycle the measured current is compensated
+/// with. The time constant (count * step cycle) should match the time constant
+/// of the hardware current sense filter, otherwise the measured current is
+/// distorted whenever the duty cycle changes.
+#if defined(CONFIG_SOLENOID_PWMAVG_COUNT)
+#define SOLENOID_OUTPUT_PWMAVG_COUNT	CONFIG_SOLENOID_PWMAVG_COUNT
+#else
 #define SOLENOID_OUTPUT_PWMAVG_COUNT	10
+#endif
 #define SOLENOID_OUTPUT_MAAVG_COUNT		100
 
 /// @brief: Smallest duty cycle the measured current is compensated with. The
 /// compensation divides the measured average current by the duty cycle, so
 /// below this the amplification is clamped instead of growing without bound.
+/// Steady state duty cycles below this regulate to a too high current.
+#if defined(CONFIG_SOLENOID_PWM_COMP_MIN_DC)
+#define SOLENOID_OUTPUT_PWM_COMP_MIN_DC	CONFIG_SOLENOID_PWM_COMP_MIN_DC
+#else
 #define SOLENOID_OUTPUT_PWM_COMP_MIN_DC	(PWM_MAX_VALUE / 10)
+#endif
 
 
 #define SOLENOID_OUTPUT_CONF_MAX		UINT8_MAX
@@ -87,6 +100,21 @@
 #endif
 
 
+/// @brief: Optional D factor for the current PID controller. The PID output is
+/// applied as an increment to the PWM duty cycle, which makes P act as an
+/// integral, I as a double integral and D as a proportional term. D damps the
+/// current overshoot but amplifies the noise in the current measurement.
+#if !defined(CONFIG_SOLENOID_MA_D)
+#define CONFIG_SOLENOID_MA_D			0
+#endif
+/// @brief: Set to 1 to control the current with a true PI controller:
+/// CONFIG_SOLENOID_MA_P is the integral and CONFIG_SOLENOID_MA_D the
+/// proportional gain, in the same scale as without this. CONFIG_SOLENOID_MA_I is
+/// not used. There is no error sum to wind up, and fractions of the duty cycle
+/// units are carried over so that small errors are not rounded to zero.
+#if !defined(CONFIG_SOLENOID_MA_PI)
+#define CONFIG_SOLENOID_MA_PI			0
+#endif
 #if !defined(CONFIG_SOLENOID_MA_P)
 #error "CONFIG_SOLENOID_MA_P should define the P factor for load resistance measurement."
 #endif
@@ -177,6 +205,13 @@ typedef struct {
 	int16_t maxspeed_scaler;
 
 	uv_delay_st openloop_delay;
+
+#if CONFIG_SOLENOID_MA_PI
+	/// @brief: PI controller's error from the last step cycle
+	int32_t pi_last_err;
+	/// @brief: PI controller's duty cycle fraction, 1/0x10000 units
+	int32_t pi_frac;
+#endif
 
 	/// @brief: Consecutive samples the raw sense reading has been above the
 	/// driver fault level
