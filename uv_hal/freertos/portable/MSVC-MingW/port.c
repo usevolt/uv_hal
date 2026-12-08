@@ -233,7 +233,7 @@ StackType_t *pxPortInitialiseStack( StackType_t *pxTopOfStack, TaskFunction_t px
 {
 ThreadState_t *pxThreadState = NULL;
 int8_t *pcTopOfStack = ( int8_t * ) pxTopOfStack;
-const SIZE_T xStackSize = 1024; /* Set the size to a small number which will get rounded up to the minimum possible. */
+const SIZE_T xStackSize = 1024 * 1024; /* The threads run on this stack, not on the task's own: the minimum of 64 kB is too little for e.g. a TLS handshake. Only address space is reserved. */
 
 	/* In this simulated case a stack is not initialised, but instead a thread
 	is created that will execute the task being created.  The thread handles
