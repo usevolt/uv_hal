@@ -75,6 +75,158 @@ static uart_st _this = {
 #define UART_RTS_HIGH_WATER			8
 
 
+#if CONFIG_UART0 && CONFIG_UART0_RX_DMA
+// UART0 RX FIFO, filled by the DMA: the USART has none of its own, so a byte
+// has to be fetched before the next one is complete, 11 us at 921600. No
+// interrupt keeps to that with a CAN interrupt of the same priority around.
+// The DMA does, whatever the CPU is doing.
+//
+// The FIFO is two blocks the DMA fills in turn for ever, with an interrupt
+// after each. The channel's XFERCFG register alone tells where it is: the
+// transfers left of the block, and which of the blocks, from its interrupt
+// flag (SETINTA the first, SETINTB the second).
+#define RX_DMA_FIFO_LEN				(sizeof(rx_dma.fifo))
+#define RX_DMA_BLOCK_LEN			(RX_DMA_FIFO_LEN / 2u)
+// The fill level is checked at every block at the latest. RTS is raised when
+// the FIFO might not take one more block and what comes before the interrupt
+// is served and the peer has stopped, and lowered at half of that.
+#define RX_DMA_RTS_MARGIN			32u
+#define RX_DMA_RTS_HIGH				(RX_DMA_BLOCK_LEN - RX_DMA_RTS_MARGIN)
+#define RX_DMA_RTS_LOW				(RX_DMA_RTS_HIGH / 2u)
+
+static struct {
+	// The DMA's channel table, which has to be at a multiple of 512. Channel
+	// 0, USART0 RX, is the only one in use, so the rest of the table's room
+	// holds the block descriptors and the FIFO itself.
+	DMA_CHDESC_T channel;
+	DMA_CHDESC_T block[2];
+	// a power of two, as the byte counters below wrap around
+	uint8_t fifo[256];
+} rx_dma __attribute__((aligned(512)));
+// blocks filled, and bytes read, since power-on
+static volatile uint32_t rx_dma_blocks;
+static uint32_t rx_dma_tail;
+
+
+static void rx_dma_init(void) {
+	for (uint32_t i = 0; i < 2u; i++) {
+		rx_dma.block[i].xfercfg = DMA_XFERCFG_CFGVALID | DMA_XFERCFG_RELOAD |
+				DMA_XFERCFG_SWTRIG | DMA_XFERCFG_WIDTH_8 |
+				DMA_XFERCFG_SRCINC_0 | DMA_XFERCFG_DSTINC_1 |
+				DMA_XFERCFG_XFERCOUNT(RX_DMA_BLOCK_LEN) |
+				((i == 0u) ? DMA_XFERCFG_SETINTA : DMA_XFERCFG_SETINTB);
+		rx_dma.block[i].source = (uint32_t) &LPC_USART0->RXDATA;
+		// the address of the last byte
+		rx_dma.block[i].dest = (uint32_t)
+				&rx_dma.fifo[(i + 1u) * RX_DMA_BLOCK_LEN - 1u];
+		rx_dma.block[i].next = (uint32_t) &rx_dma.block[1u - i];
+	}
+	rx_dma.channel = rx_dma.block[0];
+	rx_dma_blocks = 0;
+	rx_dma_tail = 0;
+
+	Chip_DMA_Init(LPC_DMA);
+	Chip_DMA_SetSRAMBase(LPC_DMA, (uint32_t) &rx_dma);
+	Chip_DMA_Enable(LPC_DMA);
+	LPC_DMA->DMACH[DMAREQ_USART0_RX].CFG = DMA_CFG_PERIPHREQEN;
+	Chip_DMA_EnableIntChannel(LPC_DMA, DMAREQ_USART0_RX);
+	Chip_DMA_EnableChannel(LPC_DMA, DMAREQ_USART0_RX);
+	LPC_DMA->DMACH[DMAREQ_USART0_RX].XFERCFG = rx_dma.block[0].xfercfg;
+	NVIC_SetPriority(DMA_IRQn, configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY);
+	NVIC_EnableIRQ(DMA_IRQn);
+}
+
+
+/// @brief: Bytes received since power-on. With the DMA interrupt masked.
+static uint32_t rx_dma_head(void) {
+	uint32_t cfg = LPC_DMA->DMACH[DMAREQ_USART0_RX].XFERCFG;
+	uint32_t block = (cfg & DMA_XFERCFG_SETINTB) ? 1u : 0u;
+	// the register has the transfers left - 1, all ones for none
+	uint32_t left = (((cfg >> 16) & 0x3FFu) + 1u) & 0x3FFu;
+	uint32_t blocks = rx_dma_blocks;
+	if ((blocks & 1u) != block) {
+		// a block was finished, but its interrupt not served yet
+		blocks++;
+	}
+	else {
+	}
+	return blocks * RX_DMA_BLOCK_LEN + (RX_DMA_BLOCK_LEN - left);
+}
+
+
+/// @brief: Bytes in the FIFO, RTS driven accordingly. With the DMA interrupt
+/// masked.
+static uint32_t rx_dma_update(void) {
+	uint32_t head = rx_dma_head();
+	uint32_t used = head - rx_dma_tail;
+	if (used > RX_DMA_FIFO_LEN) {
+		// the peer did not stop: what is in the FIFO is a mix of new and old
+		this->rx_drops[0] += used;
+		rx_dma_tail = head;
+		used = 0;
+	}
+	else {
+	}
+#if CONFIG_UART0_RTS_IO
+	if (used > RX_DMA_RTS_HIGH) {
+		uv_gpio_set(CONFIG_UART0_RTS_IO, true);
+	}
+	else if (used < RX_DMA_RTS_LOW) {
+		uv_gpio_set(CONFIG_UART0_RTS_IO, false);
+	}
+	else {
+	}
+#endif
+	return used;
+}
+
+
+void DMA_IRQHandler(void) {
+	// one flag per block: both are up if an interrupt was held off for long
+	if (Chip_DMA_GetActiveIntAChannels(LPC_DMA) & (1u << DMAREQ_USART0_RX)) {
+		Chip_DMA_ClearActiveIntAChannel(LPC_DMA, DMAREQ_USART0_RX);
+		rx_dma_blocks++;
+	}
+	else {
+	}
+	if (Chip_DMA_GetActiveIntBChannels(LPC_DMA) & (1u << DMAREQ_USART0_RX)) {
+		Chip_DMA_ClearActiveIntBChannel(LPC_DMA, DMAREQ_USART0_RX);
+		rx_dma_blocks++;
+	}
+	else {
+	}
+	(void) rx_dma_update();
+}
+
+
+/// @brief: Reads up to *max_len* bytes, waiting for the first one
+static int32_t rx_dma_get(char *dest, uint32_t max_len, int wait_ms) {
+	uint32_t len = 0;
+	int32_t wait = wait_ms;
+	bool done = false;
+	while (!done) {
+		uv_enter_critical();
+		uint32_t used = rx_dma_update();
+		while ((len < max_len) && (len < used)) {
+			dest[len] = (char) rx_dma.fifo[rx_dma_tail % RX_DMA_FIFO_LEN];
+			rx_dma_tail++;
+			len++;
+		}
+		(void) rx_dma_update();
+		uv_exit_critical();
+		if ((len > 0u) || (wait <= 0)) {
+			done = true;
+		}
+		else {
+			uv_rtos_task_delay(1);
+			wait--;
+		}
+	}
+	return (int32_t) len;
+}
+#endif
+
+
 static uint8_t get_i(uv_uarts_e uart);
 static inline bool cts(uv_uarts_e uart);
 
@@ -83,7 +235,9 @@ static inline bool cts(uv_uarts_e uart);
 /// interrupt masked (ISR or critical section) so that the level read and
 /// the pin written cannot be overtaken by a byte the ISR pushes in between.
 static inline void update_rts(uv_uarts_e uart) {
-#if CONFIG_UART0 && CONFIG_UART0_RTS_IO
+#if CONFIG_UART0 && CONFIG_UART0_RX_DMA
+	// UART0 RTS is driven from the DMA FIFO, see rx_dma_update()
+#elif CONFIG_UART0 && CONFIG_UART0_RTS_IO
 	if (uart == UART0) {
 		uv_gpio_set(CONFIG_UART0_RTS_IO,
 					uv_streambuffer_get_free_space(&this->rx_buffer[0]) <
@@ -120,6 +274,7 @@ void UART0_IRQHandler(void) {
 	}
 	else {
 	}
+#if !CONFIG_UART0_RX_DMA
 	if (Chip_UART_GetIntStatus(LPC_USART0) & UART_INTEN_RXRDY) {
 		if (Chip_UART_Read(LPC_USART0, &c, 1)) {
 			if (uv_streambuffer_push_isr(&this->rx_buffer[0], &c, 1) == 0) {
@@ -133,7 +288,9 @@ void UART0_IRQHandler(void) {
 			}
 		}
 	}
-	else {
+	else
+#endif
+	{
 		// UART_INTEN_TXRDY
 	   if (Chip_UART_GetStatus(LPC_USART0) & UART_STAT_TXRDY) {
 		   // CTS is checked before every byte, not only when a transmission
@@ -236,10 +393,12 @@ uv_errors_e _uv_uart_init(uv_uarts_e uart) {
 	uint32_t baud;
 	if (uart == UART0) {
 		baud = CONFIG_UART0_BAUDRATE;
+#if !CONFIG_UART0_RX_DMA
 		if (uv_streambuffer_init(&this->rx_buffer[0],
 				CONFIG_UART0_RX_BUFFER_SIZE) != ERR_NONE) {
 			printf("UART: Not enough RAM for rx buffer\n");
 		}
+#endif
 		if (uv_streambuffer_init(&this->tx_buffer[0],
 				CONFIG_UART0_TX_BUFFER_SIZE) != ERR_NONE) {
 			printf("UART: Not enough RAM for TX buffer\n");
@@ -310,7 +469,15 @@ uv_errors_e _uv_uart_init(uv_uarts_e uart) {
 			UART_CFG_PARITY_NONE | UART_CFG_STOPLEN_1 | UART_CFG_DATALEN_8);
 	Chip_UART_SetBaud((void*) uart, baud);
 	Chip_UART_TXEnable((void*) uart);
-	Chip_UART_IntEnable((void*) uart, UART_INTEN_RXRDY);
+#if CONFIG_UART0 && CONFIG_UART0_RX_DMA
+	if (uart == UART0) {
+		rx_dma_init();
+	}
+	else
+#endif
+	{
+		Chip_UART_IntEnable((void*) uart, UART_INTEN_RXRDY);
+	}
 
 	Chip_UART_Enable((void*) uart);
 
@@ -398,10 +565,18 @@ int32_t uv_uart_get(uv_uarts_e uart, char *dest, uint32_t max_len, int wait_ms) 
 	if (uart == UART2) { i = 2; }
 #endif
 
-	ret = uv_streambuffer_pop(&this->rx_buffer[i], dest, max_len, wait_ms);
-	uv_enter_critical();
-	update_rts(uart);
-	uv_exit_critical();
+#if CONFIG_UART0 && CONFIG_UART0_RX_DMA
+	if (uart == UART0) {
+		ret = rx_dma_get(dest, max_len, wait_ms);
+	}
+	else
+#endif
+	{
+		ret = uv_streambuffer_pop(&this->rx_buffer[i], dest, max_len, wait_ms);
+		uv_enter_critical();
+		update_rts(uart);
+		uv_exit_critical();
+	}
 
 	return ret;
 }
@@ -439,10 +614,21 @@ void uv_uart_clear_rx_buffer(uv_uarts_e uart) {
 #if CONFIG_UART2
 	if (uart == UART2) { i = 2; }
 #endif
-	uv_streambuffer_clear(&this->rx_buffer[i]);
-	uv_enter_critical();
-	update_rts(uart);
-	uv_exit_critical();
+#if CONFIG_UART0 && CONFIG_UART0_RX_DMA
+	if (uart == UART0) {
+		uv_enter_critical();
+		rx_dma_tail = rx_dma_head();
+		(void) rx_dma_update();
+		uv_exit_critical();
+	}
+	else
+#endif
+	{
+		uv_streambuffer_clear(&this->rx_buffer[i]);
+		uv_enter_critical();
+		update_rts(uart);
+		uv_exit_critical();
+	}
 }
 
 

@@ -622,7 +622,12 @@ uv_errors_e uv_can_config_rx_message(uv_can_channels_e channel,
 	}
 
 
-	if (!match) {
+	if (match) {
+		// received with a message object that was there already. Reported to
+		// the callback below like any other.
+		ret = ERR_NONE;
+	}
+	else {
 		// this message is not yet configured.
 		// If any message objects are still not in use,
 		// config them with settings requested
