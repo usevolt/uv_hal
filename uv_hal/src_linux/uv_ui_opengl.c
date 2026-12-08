@@ -1258,6 +1258,10 @@ void uv_ui_force_mask(int16_t x, int16_t y, int16_t width, int16_t height) {
 	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 	glStencilFunc(GL_EQUAL, 1, 0xFF);
 
+#if CONFIG_UI_REMOTE
+	// on the device this is uv_ui_set_mask(), which mirrors itself
+	uv_ui_remote_encode_mask(x, y, width, height);
+#endif
 }
 
 

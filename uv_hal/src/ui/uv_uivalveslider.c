@@ -211,6 +211,11 @@ static void draw(void *me, const uv_bounding_box_st *pbb) {
 						i == UIVALVESLIDER_HANDLE_NEG_MIN));
 	}
 
+	// The cursor shows a live value, which is of interest also when the handles
+	// cannot be adjusted: it's not dimmed with a disabled slider.
+	ui_color_modes_e color_mode = uv_ui_get_color_mode();
+	uv_ui_set_color_mode(COLOR_MODE_RGB);
+
 	// draw the cursor if assigned
 	if (this->cursor_text != NULL &&
 			this->cursor_position >= VALVESLIDER_CURSOR_MIN &&
@@ -238,6 +243,8 @@ static void draw(void *me, const uv_bounding_box_st *pbb) {
 		uv_ui_draw_string(this->cursor_text, this->font,
 				cursor_x, y + h, ALIGN_TOP_CENTER, cursor_c);
 	}
+
+	uv_ui_set_color_mode(color_mode);
 
 	// lastly draw the title if one is assigned
 	if (this->title != NULL) {

@@ -318,6 +318,21 @@ const char *uv_str_next_line(const char *str) {
 // unchanged public API. The composite uv_ui_draw_shadow* helpers above are
 // mirrored for free since they decompose into these public primitives.
 
+#if CONFIG_UI_REMOTE
+/// @brief: The color as it ends up on our own screen. The backends apply the
+/// color mode themselves (disabled objects are drawn in dark gray), so the
+/// remote end has to be given the result of it.
+static color_t remote_c(color_t c) {
+	color_t ret = c;
+	if (this->color_mode == COLOR_MODE_GRAYSCALE) {
+		ret = uv_uic_grayscale(c);
+	}
+	else {
+	}
+	return ret;
+}
+#endif
+
 void uv_ui_clear(color_t c) {
 	uv_ui_clear_impl(c);
 #if CONFIG_UI_REMOTE
@@ -336,14 +351,14 @@ void uv_ui_draw_bitmap_ext(uv_uimedia_st *bitmap, int16_t x, int16_t y,
 		int16_t w, int16_t h, uint32_t wrap, color_t c) {
 	uv_ui_draw_bitmap_ext_impl(bitmap, x, y, w, h, wrap, c);
 #if CONFIG_UI_REMOTE
-	uv_ui_remote_encode_bitmap(bitmap, x, y, w, h, wrap, c);
+	uv_ui_remote_encode_bitmap(bitmap, x, y, w, h, wrap, remote_c(c));
 #endif
 }
 
 void uv_ui_draw_point(int16_t x, int16_t y, color_t color, uint16_t diameter) {
 	uv_ui_draw_point_impl(x, y, color, diameter);
 #if CONFIG_UI_REMOTE
-	uv_ui_remote_encode_point(x, y, color, diameter);
+	uv_ui_remote_encode_point(x, y, remote_c(color), diameter);
 #endif
 }
 
@@ -352,7 +367,7 @@ void uv_ui_draw_rrect(const int16_t x, const int16_t y,
 		const uint16_t radius, const color_t color) {
 	uv_ui_draw_rrect_impl(x, y, width, height, radius, color);
 #if CONFIG_UI_REMOTE
-	uv_ui_remote_encode_rrect(x, y, width, height, radius, color);
+	uv_ui_remote_encode_rrect(x, y, width, height, radius, remote_c(color));
 #endif
 }
 
@@ -361,7 +376,8 @@ void uv_ui_draw_line(const int16_t start_x, const int16_t start_y,
 		const uint16_t width, const color_t color) {
 	uv_ui_draw_line_impl(start_x, start_y, end_x, end_y, width, color);
 #if CONFIG_UI_REMOTE
-	uv_ui_remote_encode_line(start_x, start_y, end_x, end_y, width, color);
+	uv_ui_remote_encode_line(start_x, start_y, end_x, end_y, width,
+			remote_c(color));
 #endif
 }
 
@@ -370,7 +386,8 @@ void uv_ui_draw_linestrip(const uv_ui_linestrip_point_st *points,
 		const uv_ui_strip_type_e type) {
 	uv_ui_draw_linestrip_impl(points, point_count, line_width, color, type);
 #if CONFIG_UI_REMOTE
-	uv_ui_remote_encode_linestrip(points, point_count, line_width, color, type);
+	uv_ui_remote_encode_linestrip(points, point_count, line_width,
+			remote_c(color), type);
 #endif
 }
 
@@ -378,7 +395,7 @@ void uv_ui_draw_polygon(const uv_ui_linestrip_point_st *points,
 		const uint16_t point_count, const color_t color) {
 	uv_ui_draw_polygon_impl(points, point_count, color);
 #if CONFIG_UI_REMOTE
-	uv_ui_remote_encode_polygon(points, point_count, color);
+	uv_ui_remote_encode_polygon(points, point_count, remote_c(color));
 #endif
 }
 
@@ -386,7 +403,7 @@ void uv_ui_draw_string(char *str, ui_font_st *font,
 		int16_t x, int16_t y, ui_align_e align, color_t color) {
 	uv_ui_draw_string_impl(str, font, x, y, align, color);
 #if CONFIG_UI_REMOTE
-	uv_ui_remote_encode_string(str, font, x, y, align, color);
+	uv_ui_remote_encode_string(str, font, x, y, align, remote_c(color));
 #endif
 }
 
