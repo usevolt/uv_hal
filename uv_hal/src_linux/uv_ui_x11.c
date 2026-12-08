@@ -412,6 +412,12 @@ const char *uv_ui_get_clipboard(void) {
 }
 
 
+void uv_ui_set_clipboard(const char *text) {
+	// see uv_ui_get_clipboard()
+	(void) text;
+}
+
+
 char uv_ui_peek_key_press(void) {
 	char ret = '\0';
 	uv_ring_buffer_peek(&this->key_press, &ret);

@@ -37,7 +37,7 @@
 #if CONFIG_UI
 
 
-/// @brief: Cursor blink half-period in milliseconds (TARGET_LINUX in-place edit)
+/// @brief: Cursor blink half-period in milliseconds (host targets' in-place edit)
 #define UITEXTEDIT_CURSOR_BLINK_MS	500
 
 
@@ -46,7 +46,7 @@ typedef enum {
 	UITEXTEDIT_FLAG_NONE	= 0,
 	/// @brief: Rejects newline characters so the buffer never contains '\n'.
 	UITEXTEDIT_FLAG_ONELINE	= (1u << 0),
-	/// @brief: Command-line mode (TARGET_LINUX). The field's focus is driven by
+	/// @brief: Command-line mode (host targets). The field's focus is driven by
 	/// the application (uv_uitextedit_set_focused) rather than by clicks: while
 	/// focused it captures every key press and shows a steady (non-blinking)
 	/// cursor, Enter raises uv_uitextedit_submitted() WITHOUT dropping focus, and
@@ -63,7 +63,7 @@ typedef enum {
 
 
 /// @brief: Editable text field. Behaves like uidigitedit but for strings:
-/// on MCU targets a click opens the on-screen keyboard, on TARGET_LINUX
+/// on MCU targets a click opens the on-screen keyboard, on TARGET_LINUX and TARGET_WIN
 /// a click activates an in-place cursor and characters are read from the
 /// host keyboard. Edit is committed by Enter or by clicking outside the field.
 typedef struct {
@@ -81,7 +81,7 @@ typedef struct {
 	const uv_uistyle_st *style;
 	/// @brief: Bitmask of UITEXTEDIT_FLAG_*.
 	uv_uitextedit_flags_e flags;
-#if CONFIG_TARGET_LINUX
+#if CONFIG_TARGET_LINUX || CONFIG_TARGET_WIN
 	bool editing;
 	/// @brief: Caret position as an index into the buffer, i.e. how many
 	/// characters sit before it. Typing, pasting and deleting all happen here
@@ -119,7 +119,7 @@ static inline const char *uv_uitextedit_get_text(void *me) {
 
 
 /// @brief: Returns true for one step cycle after the user committed an edit
-/// (Enter pressed, on-screen keyboard accepted, or focus lost on Linux).
+/// (Enter pressed, on-screen keyboard accepted, or focus lost on host targets).
 static inline bool uv_uitextedit_value_changed(void *me) {
 	return this->changed;
 }
@@ -128,9 +128,9 @@ static inline bool uv_uitextedit_value_changed(void *me) {
 /// @brief: Command-line mode only: sets whether this field currently owns the
 /// keyboard. While focused it captures key presses and draws its cursor; while
 /// not, it is inert and leaves the keys for whichever field is focused (only ever
-/// one at a time). Call every cycle from the owner. No-op off TARGET_LINUX.
+/// one at a time). Call every cycle from the owner. No-op on MCU targets.
 static inline void uv_uitextedit_set_focused(void *me, bool focused) {
-#if CONFIG_TARGET_LINUX
+#if CONFIG_TARGET_LINUX || CONFIG_TARGET_WIN
 	if (this->editing != focused) {
 		this->editing = focused;
 		uv_ui_refresh(this);
@@ -146,7 +146,7 @@ static inline void uv_uitextedit_set_focused(void *me, bool focused) {
 /// user pressed Enter (focus is kept). The typed line is still in the buffer;
 /// read uv_uitextedit_get_text() then uv_uitextedit_set_text(me, "") to clear.
 static inline bool uv_uitextedit_submitted(void *me) {
-#if CONFIG_TARGET_LINUX
+#if CONFIG_TARGET_LINUX || CONFIG_TARGET_WIN
 	return this->submitted;
 #else
 	(void) me;

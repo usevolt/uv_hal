@@ -32,13 +32,13 @@
 
 #if CONFIG_UI
 
-#if !CONFIG_TARGET_LINUX
+#if !CONFIG_TARGET_LINUX && !CONFIG_TARGET_WIN
 #include "ui/uv_uikeyboard.h"
 #endif
 
 
 static uv_uiobject_ret_e step(void *me, uint16_t step_ms);
-#if CONFIG_TARGET_LINUX
+#if CONFIG_TARGET_LINUX || CONFIG_TARGET_WIN
 // defined below, used by uv_uitextedit_set_text further up
 static void cursor_clamp(uv_uitextedit_st *this_);
 #endif
@@ -65,7 +65,7 @@ void uv_uitextedit_init(void *me, char *buffer, uint16_t buf_len,
 	this->bg_color = style->bg_c;
 	this->changed = false;
 	this->flags = flags;
-#if CONFIG_TARGET_LINUX
+#if CONFIG_TARGET_LINUX || CONFIG_TARGET_WIN
 	this->editing = false;
 	this->cursor = 0;
 #if CONFIG_UI_ENABLEFOCUS
@@ -124,7 +124,7 @@ void uv_uitextedit_set_text(void *me, const char *text) {
 		}
 	}
 	uv_ui_refresh(this);
-#if CONFIG_TARGET_LINUX
+#if CONFIG_TARGET_LINUX || CONFIG_TARGET_WIN
 	cursor_clamp(this);
 #endif
 }
@@ -185,7 +185,7 @@ void uv_uitextedit_draw(void *me, const uv_bounding_box_st *pbb) {
 	alignment_e stral = leftalign ? ALIGN_CENTER_LEFT : UI_ALIGN_CENTER;
 	uv_ui_draw_string(drawstr, font, textx, textcy, stral, text_color);
 
-#if CONFIG_TARGET_LINUX
+#if CONFIG_TARGET_LINUX || CONFIG_TARGET_WIN
 	if (this->editing && this->blink_ms < UITEXTEDIT_CURSOR_BLINK_MS) {
 		int16_t text_w = uv_ui_get_string_width(drawstr, font);
 		// width of the text before the caret. Measured on the string actually
@@ -217,7 +217,7 @@ void uv_uitextedit_draw(void *me, const uv_bounding_box_st *pbb) {
 }
 
 
-#if CONFIG_TARGET_LINUX
+#if CONFIG_TARGET_LINUX || CONFIG_TARGET_WIN
 /// @brief: Keeps the caret inside the text. Called after anything that can
 /// change the buffer from outside, since the caret is an index into it.
 static void cursor_clamp(uv_uitextedit_st *this_) {
@@ -278,7 +278,7 @@ static uv_uiobject_ret_e step(void *me, uint16_t step_ms) {
 
 	this->changed = false;
 
-#if CONFIG_TARGET_LINUX
+#if CONFIG_TARGET_LINUX || CONFIG_TARGET_WIN
 	bool cmdline = (this->flags & UITEXTEDIT_FLAG_CMDLINE) != 0;
 	this->submitted = false;
 #if CONFIG_UI_ENABLEFOCUS
@@ -397,6 +397,24 @@ static uv_uiobject_ret_e step(void *me, uint16_t step_ms) {
 					break;
 				}
 			}
+			else if ((c == UI_KEY_COPY) ||
+					(c == UI_KEY_CUT)) {
+				// There is no selection, so these take the whole value. A
+				// password stays in its field, as it does everywhere else.
+				if (((this->flags & UITEXTEDIT_FLAG_PASSWORD) == 0) &&
+						(this->buffer[0] != '\0')) {
+					uv_ui_set_clipboard(this->buffer);
+					if (c == UI_KEY_CUT) {
+						this->buffer[0] = '\0';
+						this->cursor = 0;
+						uv_ui_refresh(this);
+					}
+					else {
+					}
+				}
+				else {
+				}
+			}
 			else if (c == UI_KEY_PASTE) {
 				// Append what the clipboard holds, as far as it fits. A newline
 				// would submit or blur the field if it were typed, so a pasted
@@ -480,7 +498,7 @@ static uv_uiobject_ret_e step(void *me, uint16_t step_ms) {
 
 
 static void touch(void *me, uv_touch_st *touch) {
-#if CONFIG_TARGET_LINUX
+#if CONFIG_TARGET_LINUX || CONFIG_TARGET_WIN
 	// command-line fields are focused by the application, not by clicks
 	if ((this->flags & UITEXTEDIT_FLAG_CMDLINE) != 0) {
 		return;
@@ -488,7 +506,7 @@ static void touch(void *me, uv_touch_st *touch) {
 #endif
 	if (touch->action == TOUCH_CLICKED) {
 		touch->action = TOUCH_NONE;
-#if CONFIG_TARGET_LINUX
+#if CONFIG_TARGET_LINUX || CONFIG_TARGET_WIN
 #if CONFIG_UI_ENABLEFOCUS
 		// clicking is the other way of moving the focus; take it from whoever
 		// had it so only one field is ever editing

@@ -530,6 +530,11 @@ char uv_ui_get_key_press(void);
 /// character or with the other keys the backends report.
 #define UI_KEY_PASTE		0x16
 
+/// @brief: Copy (ctrl+C) and cut (ctrl+X) requests, the ASCII ETX and CAN these
+/// have always meant.
+#define UI_KEY_COPY			0x03
+#define UI_KEY_CUT			0x18
+
 /// @brief: Caret movement keys, reported by the backends as control codes so
 /// they travel through the same queue as ordinary characters without colliding
 /// with any of them.
@@ -546,6 +551,10 @@ char uv_ui_get_key_press(void);
 /// backend cannot reach it. The returned string is owned by the backend and is
 /// only valid until the next call.
 const char *uv_ui_get_clipboard(void);
+
+/// @brief: Puts *text* on the system clipboard. Does nothing when the backend
+/// cannot reach it.
+void uv_ui_set_clipboard(const char *text);
 
 
 /// @brief: Returns the next key press without consuming it, or '\0' when the

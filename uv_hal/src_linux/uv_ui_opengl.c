@@ -65,6 +65,12 @@
 /// an interface name may be (the kernel's IFNAMSIZ, including the terminator).
 #define CONFWINDOW_MAX_CAN_DEVS		10
 #define CONFWINDOW_IFNAME_LEN		16
+// Virtual CAN buses are Linux network devices: elsewhere there are none to create
+#if CONFIG_TARGET_WIN
+#define CONFWINDOW_VCAN				0
+#else
+#define CONFWINDOW_VCAN				1
+#endif
 /// @brief: How often the configuration window looks for new CAN interfaces
 #define CONFWINDOW_CAN_POLL_MS		500
 
@@ -307,7 +313,7 @@ uimedia_ll_st *uimedia_ll_st_find(const char *filename) {
 
 
 
-#if CONFIG_CAN
+#if CONFIG_CAN && CONFWINDOW_VCAN
 
 /// @brief: Suggests the name for a new virtual bus: "vcan" followed by the
 /// lowest free index, so pressing the button repeatedly makes vcan0, vcan1, …
@@ -483,6 +489,7 @@ static void confwindow_build(const uv_uistyle_st *style) {
 	uv_uiwindow_set_stepcallback(&this->confwindow.display, &confwindow_step, NULL);
 
 	uv_uistrlayout_st layout;
+	// without virtual CAN buses their rows are left empty
 	uv_uistrlayout_init(&layout,
 			"#3can|#2baud\n"
 			"#3vcanname|#2vcanbtn\n"
@@ -520,6 +527,7 @@ static void confwindow_build(const uv_uistyle_st *style) {
 	uv_uilistbutton_set_title(&this->confwindow.baud_listbutton, "CAN baudrate:");
 	uv_uidisplay_add(&this->confwindow.display, &this->confwindow.baud_listbutton, &bb);
 
+#if CONFWINDOW_VCAN
 	// A virtual bus lets the tool be used with no CAN hardware present at all,
 	// which is how the simulator and most testing run. The name is suggested
 	// rather than fixed so several can exist side by side.
@@ -540,6 +548,7 @@ static void confwindow_build(const uv_uistyle_st *style) {
 	uv_uilabel_init(&this->confwindow.vcan_status, style->font, ALIGN_CENTER_LEFT,
 			style->text_color, this->confwindow.vcan_status_str);
 	uv_uidisplay_add(&this->confwindow.display, &this->confwindow.vcan_status, &bb);
+#endif
 #endif
 
 	bb = uv_uistrlayout_find(&layout, "close");
@@ -605,6 +614,7 @@ static uv_uiobject_ret_e confwindow_step(void *me, uint16_t step_ms) {
 				baud_listbutton_values[
 				uv_uilistbutton_get_current_index(&this->confwindow.baud_listbutton)]);
 	}
+#if CONFWINDOW_VCAN
 	if (uv_uibutton_clicked(&this->confwindow.vcan_button)) {
 		char name[CONFWINDOW_IFNAME_LEN];
 		strncpy(name, uv_uitextedit_get_text(&this->confwindow.vcan_textedit),
@@ -636,6 +646,7 @@ static uv_uiobject_ret_e confwindow_step(void *me, uint16_t step_ms) {
 			uv_ui_refresh(&this->confwindow.vcan_status);
 		}
 	}
+#endif
 	// interfaces come and go while the window is open: adapters are plugged in
 	// and virtual buses are created by other programs, too
 	if (uv_delay(&this->confwindow.can_poll_delay, step_ms)) {
@@ -716,6 +727,15 @@ const char *uv_ui_get_clipboard(void) {
 		ret = glfwGetClipboardString(this->window);
 	}
 	return (ret != NULL) ? ret : "";
+}
+
+
+void uv_ui_set_clipboard(const char *text) {
+	if ((this->window != NULL) && (text != NULL)) {
+		glfwSetClipboardString(this->window, text);
+	}
+	else {
+	}
 }
 
 
@@ -1522,12 +1542,17 @@ static void key_callback(GLFWwindow* window,
 			c = UI_KEY_END;
 			break;
 		case GLFW_KEY_V:
-			// ctrl+V is a paste request. Without the modifier this is an
-			// ordinary letter, which char_callback delivers instead.
-			if ((mods & GLFW_MOD_CONTROL) == 0) {
+		case GLFW_KEY_C:
+		case GLFW_KEY_X:
+			// ctrl+V, ctrl+C and ctrl+X are the clipboard's. Without ctrl these
+			// are ordinary letters, which char_callback delivers instead, and
+			// ctrl with alt is what Windows reports AltGr as.
+			if (((mods & GLFW_MOD_CONTROL) == 0) ||
+					((mods & GLFW_MOD_ALT) != 0)) {
 				return;
 			}
-			c = UI_KEY_PASTE;
+			c = (key == GLFW_KEY_V) ? UI_KEY_PASTE :
+					((key == GLFW_KEY_C) ? UI_KEY_COPY : UI_KEY_CUT);
 			break;
 		default:
 			// printable characters arrive via char_callback so that

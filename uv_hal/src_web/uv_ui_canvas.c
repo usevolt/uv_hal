@@ -697,6 +697,12 @@ int16_t uv_ui_get_scroll(void) {
 }
 
 
+void uv_ui_set_clipboard(const char *text) {
+	// ctrl+C is the browser's own here, so nothing asks for this
+	(void) text;
+}
+
+
 const char *uv_ui_get_clipboard(void) {
 	js_get_clipboard(this->clipboard, sizeof(this->clipboard));
 	return this->clipboard;
