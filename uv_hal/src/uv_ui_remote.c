@@ -408,14 +408,14 @@ static uint16_t font_body_build(uint32_t id) {
 		p[5] = 0; p[6] = 0;	// glyph cell width
 		memset(&p[7], 0, UV_UI_REMOTE_FONT_WIDTHS);
 #if CONFIG_UI_OPENGL
-		// The host backend measures every glyph when it builds its atlas, and
-		// keeps what FreeType gave it: 26.6 fixed point, sixty-fourths of a
-		// pixel. Everything else that reads ft_char[].advance divides by 64,
-		// and so must this - the wire carries whole pixels.
-		for (uint16_t i = 0; i < UV_UI_REMOTE_FONT_WIDTHS; i++) {
-			int32_t adv = (int32_t) font->ft_char[i].advance / 64;
-			p[7 + i] = (adv < 0) ? 0 : ((adv > 255) ? 255 : (uint8_t) adv);
-		}
+		// The host backend rasterises its fonts for its window, so the
+		// advances in ft_char[] are window pixels, and a simulator in a window
+		// larger than the display sent them that large: a sink laying text out
+		// on the display's grid spaced the letters too far apart. Dividing
+		// them by the scale was still off by a few percent, as a face hinted
+		// at four times the size does not round its glyphs the same way, so
+		// the backend measures each font at the display's size as well.
+		memcpy(&p[7], font->display_advance, UV_UI_REMOTE_FONT_WIDTHS);
 #elif CONFIG_FT81X
 		// the widths are the first 128 bytes of the font's metric block,
 		// whether that is the ROM one or a custom font's

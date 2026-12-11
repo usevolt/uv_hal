@@ -1728,6 +1728,24 @@ static void build_font_atlas(ui_font_st *font, FT_Face face) {
 }
 
 
+// Records each glyph's advance in display pixels into font->display_advance[],
+// from a *face* set to the font's unscaled size (see ui_font_st).
+static void measure_display_advances(ui_font_st *font, FT_Face face) {
+	memset(font->display_advance, 0, sizeof(font->display_advance));
+	for (uint32_t i = 0; i < FONT_GLYPH_COUNT; i++) {
+		uint32_t cp = (i < 128) ? i : font_extra_glyphs[i - 128].codepoint;
+		uint8_t slot = (i < 128) ? (uint8_t) i : font_extra_glyphs[i - 128].slot;
+		if (FT_Load_Char(face, cp, FT_LOAD_DEFAULT) == 0) {
+			int32_t adv = face->glyph->advance.x / 64;
+			font->display_advance[slot] = (adv < 0) ? 0 :
+					((adv > 255) ? 255 : (uint8_t) adv);
+		}
+		else {
+		}
+	}
+}
+
+
 // Load all UI_MAX_FONT_COUNT sizes from the TTF at *path* into *fonts*. If the
 // file cannot be opened and *mem* is given, falls back to that in-memory font so
 // the UI still renders text regardless of the working directory.
@@ -1762,9 +1780,16 @@ static void load_font_face(FT_Library ft, const char *path, ui_font_st *fonts,
 			FT_Set_Pixel_Sizes(face, 0, font_size);
 			ui_font_st *font = &fonts[i];
 
-			font->char_height = face->size->metrics.height / 64 / this->scale;
-
 			build_font_atlas(font, face);
+
+			// The height and advances the UI lays out with are measured at the
+			// font's unscaled size, so they are the display's whatever the size
+			// of the window. Dividing the scaled face's height by the scale lost
+			// a pixel to truncation at some sizes, and a mirroring sink then drew
+			// the text smaller than the same simulator at its native size.
+			FT_Set_Pixel_Sizes(face, 0, font_sizes[i]);
+			font->char_height = face->size->metrics.height / 64;
+			measure_display_advances(font, face);
 
 			printf("done\n");
 			fflush(stdout);

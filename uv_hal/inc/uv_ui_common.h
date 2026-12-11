@@ -73,6 +73,12 @@ typedef struct {
 	    int16_t bearing_y;
 	    int16_t advance;
 	} ft_char[128];
+	// Each glyph's advance in whole display pixels, measured with the face at
+	// the font's unscaled size. ft_char[] is measured for the window, which is
+	// larger than the display once the window is scaled; the remote UI sends
+	// these instead, so a mirrored simulator's text is laid out exactly as a
+	// display-sized one's, whatever the size of its window.
+	uint8_t display_advance[128];
 #endif
 #if CONFIG_FT81X
 	// For FT81X:
