@@ -1070,10 +1070,17 @@ static void append_line_verts(char *str, ui_font_st *font,
 	for (char *p = glyphs; *p; p++) {
 		unsigned char g = (unsigned char) *p;
 
-		/* Calculate the vertex and texture coordinates */
-		float x2 = (fx + font->ft_char[g].bearing_x) * sx - 1.0f;
-		float y2 = (fy - font->ft_char[g].bearing_y) * sy - 1.0f +
-				(font->ft_char['H'].size_y * sy);
+		/* Calculate the vertex and texture coordinates. The glyph's top-left
+		 * corner is snapped to a whole window pixel: the atlas holds the glyph
+		 * already rasterised at the scaled size, so drawn on the pixel grid it
+		 * maps texel for pixel. Once the window is scaled, x * scalex is
+		 * fractional, and left there the linear filter smeared every glyph
+		 * over two pixels and the text went blurry. */
+		float px = roundf(fx + font->ft_char[g].bearing_x);
+		float py = roundf(fy - font->ft_char[g].bearing_y +
+				font->ft_char['H'].size_y);
+		float x2 = px * sx - 1.0f;
+		float y2 = py * sy - 1.0f;
 		float w = (font->ft_char[g].size_x) * sx;
 		float h = (font->ft_char[g].size_y) * sy;
 
