@@ -299,26 +299,60 @@ uint8_t exmem_clear_req = 0;
 #define FILE_SIZE(fd)			(sizeof(fd) + EXMEM_FILENAME_LEN + fd.file_size)
 
 #define EXMEM_EMPTY_ADDR		(0xFFFFFFFF)
+#define EXMEM_SIZE				(W25Q128_SECTOR_COUNT * W25Q128_SECTOR_SIZE)
+
+
+/// @brief: Returns true if the file descriptor read from *addr* can be real.
+/// A file that wouldn't fit in the memory from its location can only be
+/// garbage, e.g. file data overwritten on top of a descriptor. Following its
+/// file_size would jump out of the memory or wrap the address around, which
+/// would loop the file searches forever.
+static bool fd_valid(uint32_t addr, const uv_fd_st *fd) {
+	return (addr < EXMEM_SIZE) && (fd->file_size <= (EXMEM_SIZE - addr));
+}
+
+
+/// @brief: Returns the sector aligned address where the file chain ends,
+/// i.e. everything below it is used by files, deleted files or garbage.
+static uint32_t exmem_end_addr(uv_w25q128_st *this) {
+	uv_fd_st fd;
+	uint32_t addr = 0;
+	uv_w25q128_read(this, addr, sizeof(fd), &fd);
+	while ((fd.data_addr != EXMEM_EMPTY_ADDR) && (addr < EXMEM_SIZE)) {
+		if (!fd_valid(addr, &fd)) {
+			// garbage descriptor: the chain can't be followed past it
+			addr += W25Q128_SECTOR_SIZE;
+			break;
+		}
+		else {
+			uint32_t next = addr + fd.file_size + W25Q128_SECTOR_SIZE - 1;
+			next -= next % W25Q128_SECTOR_SIZE;
+			// the descriptor itself takes the first sector even if the file is empty
+			addr = (next > addr) ? next : (addr + W25Q128_SECTOR_SIZE);
+		}
+		if (addr < EXMEM_SIZE) {
+			uv_w25q128_read(this, addr, sizeof(fd), &fd);
+		}
+		else {
+		}
+	}
+	return (addr < EXMEM_SIZE) ? addr : EXMEM_SIZE;
+}
+
 
 void uv_w25q128_step(uv_w25q128_st *this, uint16_t step_ms) {
-	uv_fd_st fd;
 	if (exmem_write_req) {
 		uv_exmem_write(this, exmem_filename_buffer, exmem_file_size,
 				exmem_data_buffer, exmem_write_req, exmem_data_offset);
 		exmem_write_req = 0;
 	}
 	else if (exmem_clear_req) {
-		// clear all data from the memory
-		uint32_t addr = 0;
-		uv_w25q128_read(this, addr, sizeof(fd), &fd);
-		while (fd.data_addr != EXMEM_EMPTY_ADDR &&
-				(addr < W25Q128_SECTOR_COUNT * W25Q128_SECTOR_SIZE)) {
-			for (uint32_t i = 0; i < (fd.file_size / W25Q128_SECTOR_SIZE + 1); i++) {
-				uv_w25q128_clear_sector_at(this, addr + i * W25Q128_SECTOR_SIZE);
-			}
-			addr += (fd.file_size + W25Q128_SECTOR_SIZE - 1);
-			addr -= addr % W25Q128_SECTOR_SIZE;
-			uv_w25q128_read(this, addr, sizeof(fd), &fd);
+		// clear all data from the memory. The whole range up to the end of the
+		// file chain is erased, so that file data spilled over a sector border
+		// cannot survive the clear as a garbage descriptor.
+		uint32_t end = exmem_end_addr(this);
+		for (uint32_t addr = 0; addr < end; addr += W25Q128_SECTOR_SIZE) {
+			uv_w25q128_clear_sector_at(this, addr);
 		}
 		exmem_clear_req = 0;
 	}
@@ -344,7 +378,14 @@ static int32_t get_free_addr(uv_w25q128_st *this, uint32_t filesize) {
 			size = W25Q128_SECTOR_SIZE;
 		}
 
-		if (fd.data_addr == EXMEM_DELETED_ADDR) {
+		if ((fd.data_addr != EXMEM_EMPTY_ADDR) && !fd_valid(addr, &fd)) {
+			// garbage descriptor: never place a file over it, step past
+			// its sector instead of following its size
+			size = W25Q128_SECTOR_SIZE;
+			free_space = 0;
+			free_space_addr = addr + size + sizeof(fd);
+		}
+		else if (fd.data_addr == EXMEM_DELETED_ADDR) {
 			free_space += size;
 		}
 		else if (fd.data_addr == EXMEM_EMPTY_ADDR) {
@@ -505,8 +546,12 @@ bool uv_exmem_find(uv_w25q128_st *this, char *filename, uv_fd_st *dest) {
 	uv_w25q128_read(this, addr, sizeof(*dest), dest);
 	while (dest->data_addr != EXMEM_EMPTY_ADDR &&
 			(addr < W25Q128_SECTOR_COUNT * W25Q128_SECTOR_SIZE)) {
+		if (!fd_valid(addr, dest)) {
+			// garbage descriptor, the files end here
+			break;
+		}
 		if (dest->data_addr != EXMEM_DELETED_ADDR) {
-			if (strcmp(filename, dest->filename) == 0) {
+			if (strncmp(filename, dest->filename, EXMEM_FILENAME_LEN) == 0) {
 				ret = true;
 			}
 		}
@@ -532,7 +577,11 @@ bool uv_exmem_index(uv_w25q128_st *this, uint32_t index, uv_fd_st *dest) {
 	uv_w25q128_read(this, addr, sizeof(*dest), dest);
 	while (dest->data_addr != EXMEM_EMPTY_ADDR &&
 			(addr < W25Q128_SECTOR_COUNT * W25Q128_SECTOR_SIZE)) {
-		if (dest->data_addr == EXMEM_DELETED_ADDR) {
+		if (!fd_valid(addr, dest)) {
+			// garbage descriptor, the files end here
+			break;
+		}
+		else if (dest->data_addr == EXMEM_DELETED_ADDR) {
 			// jump to the end of this file, aligned with the memory sector size
 			addr += (dest->file_size + W25Q128_SECTOR_SIZE - 1);
 			addr -= addr % W25Q128_SECTOR_SIZE;

@@ -862,21 +862,32 @@ static void set_cell(const uint8_t cell) {
 }
 
 /// @brief: Waits until co-processor has processed all transactions
+// Maximum time to wait for the co-processor before it is considered to be stuck
+#define CMD_WAIT_TIMEOUT_MS		2000
+
+// Resets the co-processor and empties its command FIFO
+static void cmd_recover(void) {
+	write8(REG_CPURESET, 1);
+	this->cmdwriteaddr = 0;
+	write16(REG_CMD_READ, 0);
+	write16(REG_CMD_WRITE, 0);
+	write8(REG_CPURESET, 0);
+}
+
 static bool cmd_wait(void) {
 	bool ret = true;
+	TickType_t start = xTaskGetTickCount();
 	// co-processor might modify the begin type, thus set it to undefined
 	this->begin_type = 0xFF;
 	uint16_t cmdread = read16(REG_CMD_READ);
 	uint16_t cmdwrite = read16(REG_CMD_WRITE);
 
 	while (cmdread != cmdwrite) {
-		if (cmdread == 0xFFF) {
-			// fault. Recover from it and return error code
-			// printf("co-processor fault!!\n");
-			write8(REG_CPURESET, 1);
-			write16(REG_CMD_READ, this->cmdwriteaddr);
-			write16(REG_CMD_WRITE, this->cmdwriteaddr);
-			write8(REG_CPURESET, 0);
+		if (cmdread == 0xFFF ||
+				(xTaskGetTickCount() - start) > pdMS_TO_TICKS(CMD_WAIT_TIMEOUT_MS)) {
+			// fault, or the co-processor is stuck, e.g. waiting for more data for
+			// a truncated image. Recover from it and return error code
+			cmd_recover();
 			ret = false;
 			break;
 		}
@@ -1397,13 +1408,18 @@ uint32_t uv_uimedia_newbitmapexmem(uv_uimedia_st *bitmap,
 		// and update current dl_index
 		bool nofaults = cmd_wait();
 
-		// wait until mediafifo is empty
-		while (true) {
+		// wait until mediafifo is empty. After a fault it never empties, thus
+		// the fault should not be overwritten here.
+		TickType_t start = xTaskGetTickCount();
+		while (nofaults) {
 			uint16_t read = read16(REG_MEDIAFIFO_READ);
 			uint16_t write = read16(REG_MEDIAFIFO_WRITE);
-			nofaults = cmd_wait();
-			if (read == write || !nofaults) {
+			if (read == write) {
 				break;
+			}
+			if ((xTaskGetTickCount() - start) > pdMS_TO_TICKS(CMD_WAIT_TIMEOUT_MS)) {
+				cmd_recover();
+				nofaults = false;
 			}
 			uv_rtos_task_yield();
 		}
