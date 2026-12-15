@@ -515,6 +515,60 @@ extern void CONFIG_HARDFAULT_CALLBACK (void);
 #endif
 
 extern uv_mutex_st printf_mutex;
+
+#if CONFIG_TARGET_LPC40XX
+
+// System control block fault registers
+#define FAULT_CFSR			(*((volatile uint32_t*) 0xE000ED28))
+#define FAULT_HFSR			(*((volatile uint32_t*) 0xE000ED2C))
+#define FAULT_MMFAR			(*((volatile uint32_t*) 0xE000ED34))
+#define FAULT_BFAR			(*((volatile uint32_t*) 0xE000ED38))
+// the CPU failed to store the registers, i.e. the stack pointer was invalid
+#define CFSR_STACKING_ERR	((1u << 4) | (1u << 12))
+
+/// @brief: Prints what is needed to find the instruction that caused the fault.
+/// Use arm-none-eabi-addr2line with the pc and lr values.
+///
+/// @param frame: The registers stored by the CPU: r0-r3, r12, lr, pc, psr
+__attribute__((used)) static void hardfault_report(const uint32_t *frame) {
+#if defined(CONFIG_HARDFAULT_CALLBACK)
+	CONFIG_HARDFAULT_CALLBACK ();
+#endif
+#if CONFIG_PRINTF_MUTEX
+	uv_mutex_unlock(&printf_mutex);
+#endif
+	uint32_t cfsr = FAULT_CFSR;
+	// the tx callback is not called, as it uses RTOS services
+	printf_flags(PRINTF_FLAGS_NOTXCALLB,
+			"HardFault cfsr 0x%x hfsr 0x%x mmfar 0x%x bfar 0x%x\n",
+			(unsigned int) cfsr, (unsigned int) FAULT_HFSR,
+			(unsigned int) FAULT_MMFAR, (unsigned int) FAULT_BFAR);
+	if ((cfsr & CFSR_STACKING_ERR) == 0u) {
+		printf_flags(PRINTF_FLAGS_NOTXCALLB,
+				"pc 0x%x lr 0x%x sp 0x%x r0 0x%x r1 0x%x r2 0x%x r3 0x%x\n",
+				(unsigned int) frame[6], (unsigned int) frame[5],
+				(unsigned int) (uintptr_t) frame,
+				(unsigned int) frame[0], (unsigned int) frame[1],
+				(unsigned int) frame[2], (unsigned int) frame[3]);
+	}
+	else {
+		printf_flags(PRINTF_FLAGS_NOTXCALLB, "stack pointer invalid\n");
+	}
+}
+
+// Finds out which stack the registers were stored to and returns straight from
+// the report function
+__attribute__((naked)) void HardFault_Handler(void) {
+	__asm volatile (
+			"tst lr, #4\n"
+			"ite eq\n"
+			"mrseq r0, msp\n"
+			"mrsne r0, psp\n"
+			"b hardfault_report\n");
+}
+
+#else
+
 void HardFault_Handler(void) {
 #if defined(CONFIG_HARDFAULT_CALLBACK)
 	CONFIG_HARDFAULT_CALLBACK ();
@@ -524,6 +578,8 @@ void HardFault_Handler(void) {
 #endif
 	printf("HardFault\r");
 }
+
+#endif
 void MemManage_Handler(void) {
 	printf("MemManage\r");
 }

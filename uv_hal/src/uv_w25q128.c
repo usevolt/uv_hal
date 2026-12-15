@@ -80,14 +80,37 @@
 // RAM buffer size of W25Q128 Page but in 16-bit
 static spi_data_t buffer[W25Q128_PAGE_SIZE + 4];
 
+// The chip and *buffer* are used from multiple tasks, e.g. from the UI and from
+// the terminal. Recursive, since the file functions call each other.
+static SemaphoreHandle_t mutex = NULL;
+
+static void lock(void) {
+	if (mutex != NULL) {
+		(void) xSemaphoreTakeRecursive(mutex, portMAX_DELAY);
+	}
+	else {
+		// not initialized
+	}
+}
+
+static void unlock(void) {
+	if (mutex != NULL) {
+		(void) xSemaphoreGiveRecursive(mutex);
+	}
+	else {
+	}
+}
+
 
 bool uv_exmem_is_busy(uv_w25q128_st *this) {
 	spi_data_t read[2] = {};
 	spi_data_t write[2] = {};
 	write[0] = CMD_READ_STATUS_REGISTER_1;
+	lock();
 	uv_gpio_set(this->ssel_io, false);
 	uv_spi_readwrite_sync(this->spi, 0, write, read, 8, 2);
 	uv_gpio_set(this->ssel_io, true);
+	unlock();
 	return (read[1] & (1 << 0));
 }
 
@@ -98,7 +121,13 @@ uv_errors_e uv_w25q128_init(uv_w25q128_st *this, spi_e spi,
 	this->spi = spi;
 	this->ssel_io = ssel_io;
 	this->data_location = 0;
+	if (mutex == NULL) {
+		mutex = xSemaphoreCreateRecursiveMutex();
+	}
+	else {
+	}
 
+	lock();
 	spi_data_t read[6] = {};
 	spi_data_t write[6] = {};
 	write[0] = CMD_MANUFACTURER_DEVICE_ID;
@@ -116,6 +145,7 @@ uv_errors_e uv_w25q128_init(uv_w25q128_st *this, spi_e spi,
 				read[5]);
 	}
 
+	unlock();
 	return ret;
 }
 
@@ -123,6 +153,7 @@ uv_errors_e uv_w25q128_init(uv_w25q128_st *this, spi_e spi,
 void *uv_w25q128_read(uv_w25q128_st *this,
 		int32_t address, int32_t byte_count, void *dest) {
 	void *ret = dest;
+	lock();
 	while (uv_exmem_is_busy(this)) {
 		uv_rtos_task_yield();
 	}
@@ -164,6 +195,7 @@ void *uv_w25q128_read(uv_w25q128_st *this,
 		}
 	}
 
+	unlock();
 	return ret;
 }
 
@@ -171,6 +203,7 @@ void *uv_w25q128_read(uv_w25q128_st *this,
 bool uv_w25q128_write(uv_w25q128_st *this,
 		uint32_t address, void *src, int32_t byte_count) {
 	bool ret = true;
+	lock();
 
 	// check for overindexing
 	if (address + byte_count >= W25Q128_PAGE_COUNT * W25Q128_PAGE_SIZE) {
@@ -228,12 +261,14 @@ bool uv_w25q128_write(uv_w25q128_st *this,
 	}
 
 
+	unlock();
 	return ret;
 }
 
 
 bool uv_w25q128_clear(uv_w25q128_st *this) {
 	bool ret = true;
+	lock();
 
 	while (uv_exmem_is_busy(this)) {
 		uv_rtos_task_yield();
@@ -249,12 +284,14 @@ bool uv_w25q128_clear(uv_w25q128_st *this) {
 	uv_spi_write_sync(this->spi, 0, buffer, 8, 1);
 	uv_gpio_set(this->ssel_io, true);
 
+	unlock();
 	return ret;
 }
 
 
 bool uv_w25q128_clear_sector_at(uv_w25q128_st *this, uint32_t address) {
 	bool ret = true;
+	lock();
 	while (uv_exmem_is_busy(this)) {
 		uv_rtos_task_yield();
 	}
@@ -275,6 +312,7 @@ bool uv_w25q128_clear_sector_at(uv_w25q128_st *this, uint32_t address) {
 	uv_gpio_set(this->ssel_io, true);
 
 
+	unlock();
 	return ret;
 }
 
@@ -416,6 +454,7 @@ uint32_t uv_exmem_read(uv_w25q128_st *this, char *filename,
 		void *dest, uint32_t max_len, uint32_t offset) {
 	// try to find the file
 	uint32_t ret = 0;
+	lock();
 	uv_fd_st fd;
 	if (uv_exmem_find(this, filename, &fd)) {
 		// match found, copy the data to destination
@@ -428,6 +467,7 @@ uint32_t uv_exmem_read(uv_w25q128_st *this, char *filename,
 		}
 		ret = len;
 	}
+	unlock();
 	return ret;
 }
 
@@ -452,6 +492,7 @@ uint32_t uv_exmem_read_fd(uv_w25q128_st *this, uv_fd_st *fd,
 uint32_t uv_exmem_write(uv_w25q128_st *this, char *filename, uint32_t filesize,
 		void *src, uint32_t len, uint32_t offset) {
 	uint32_t ret = 0;
+	lock();
 	uv_fd_st fd;
 	memset(fd.filename, 0, sizeof(fd.filename));
 	strncpy(fd.filename, filename, strlen(filename));
@@ -536,12 +577,14 @@ uint32_t uv_exmem_write(uv_w25q128_st *this, char *filename, uint32_t filesize,
 	else {
 	}
 
+	unlock();
 	return ret;
 }
 
 
 bool uv_exmem_find(uv_w25q128_st *this, char *filename, uv_fd_st *dest) {
 	bool ret = false;
+	lock();
 	uint32_t addr = 0;
 	uv_w25q128_read(this, addr, sizeof(*dest), dest);
 	while (dest->data_addr != EXMEM_EMPTY_ADDR &&
@@ -568,11 +611,13 @@ bool uv_exmem_find(uv_w25q128_st *this, char *filename, uv_fd_st *dest) {
 		// file not found, copy place for a new file to *dest*
 		dest->data_addr = addr + sizeof(*dest);
 	}
+	unlock();
 	return ret;
 }
 
 bool uv_exmem_index(uv_w25q128_st *this, uint32_t index, uv_fd_st *dest) {
 	bool ret = false;
+	lock();
 	uint32_t addr = 0;
 	uv_w25q128_read(this, addr, sizeof(*dest), dest);
 	while (dest->data_addr != EXMEM_EMPTY_ADDR &&
@@ -604,12 +649,14 @@ bool uv_exmem_index(uv_w25q128_st *this, uint32_t index, uv_fd_st *dest) {
 		}
 		uv_w25q128_read(this, addr, sizeof(*dest), dest);
 	}
+	unlock();
 	return ret;
 }
 
 
 bool uv_exmem_delete(uv_w25q128_st *this, char *filename) {
 	bool ret = false;
+	lock();
 	uv_fd_st file;
 	while (uv_exmem_find(this, filename, &file)) {
 		ret = true;
@@ -623,6 +670,7 @@ bool uv_exmem_delete(uv_w25q128_st *this, char *filename) {
 				addr - sizeof(file),
 				&file, sizeof(file));
 	}
+	unlock();
 	return ret;
 }
 
