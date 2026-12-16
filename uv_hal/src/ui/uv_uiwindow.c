@@ -218,6 +218,7 @@ void uv_uiwindow_init(void *me, uv_uiobject_st **const object_array,
 	this->bg_c = style->window_c;
 	this->handle_c = style->bg_c;
 	this->dragging = false;
+	this->bar_dragging = false;
 	this->transparent = true;
 	this->app_step_callb = NULL;
 	this->user_ptr = NULL;
@@ -447,6 +448,12 @@ void _uv_uiwindow_touch(void *me, uv_touch_st *touch) {
 			(this->content_bb.height > uv_uibb(this)->height)) {
 		if (touch->action == TOUCH_PRESSED) {
 			this->dragging = true;
+#if CONFIG_TARGET_LINUX || CONFIG_TARGET_WIN
+			this->bar_dragging =
+					(this->content_bb.height > uv_uibb(this)->height) &&
+					(touch->x >= (uv_uibb(this)->width -
+							CONFIG_UI_WINDOW_SCROLLBAR_WIDTH - SCROLLBAR_PADDING));
+#endif
 			touch->action = TOUCH_NONE;
 		}
 		else if (touch->action == TOUCH_RELEASED) {
@@ -455,7 +462,15 @@ void _uv_uiwindow_touch(void *me, uv_touch_st *touch) {
 		}
 		else if (touch->action == TOUCH_DRAG) {
 			if (this->dragging) {
-				uv_uiwindow_content_move(this, touch->x, touch->y);
+				if (this->bar_dragging) {
+					// the handle follows the pointer: the content moves the other
+					// way, by as much more as it is longer than the window
+					uv_uiwindow_content_move(this, 0, -((int32_t) touch->y *
+							this->content_bb.height / uv_uibb(this)->height));
+				}
+				else {
+					uv_uiwindow_content_move(this, touch->x, touch->y);
+				}
 				touch->action = TOUCH_NONE;
 			}
 		}

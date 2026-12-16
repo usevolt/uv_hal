@@ -164,6 +164,8 @@ typedef struct {
 	// accumulated mouse-wheel notches since the last uv_ui_get_scroll() (positive
 	// = scrolled up / away from the user)
 	int32_t scroll;
+	// the part of a notch not yet counted into *scroll*
+	double scroll_frac;
 	double scalex;
 	double scaley;
 	double scale;
@@ -1594,8 +1596,13 @@ static void mouse_button_callback(GLFWwindow* window, int button, int action, in
 }
 
 static void scroll_callback(GLFWwindow* window, double xoffset, double yoffset) {
-	// accumulate vertical wheel notches; drained by uv_ui_get_scroll()
-	this->scroll += (int32_t) yoffset;
+	// accumulate vertical wheel notches; drained by uv_ui_get_scroll(). A touchpad
+	// or a high-resolution wheel reports fractions of a notch, which add up to
+	// whole ones: each rounded on its own they would never scroll anything.
+	this->scroll_frac += yoffset;
+	int32_t notches = (int32_t) this->scroll_frac;
+	this->scroll += notches;
+	this->scroll_frac -= notches;
 }
 
 

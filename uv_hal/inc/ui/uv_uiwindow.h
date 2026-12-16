@@ -83,6 +83,10 @@ struct   _uv_uiwindow_st {
 	uint16_t objects_max;
 	/// @brief: Indicates dragging has been started for this window
 	bool dragging;
+	/// @brief: The ongoing drag started on the vertical scroll bar, so it moves the
+	/// bar's handle rather than the content. Only on the desktop, where a mouse
+	/// can hit the bar: a finger on a display's edge drags the content.
+	bool bar_dragging;
 	/// @brief: Set to false if window should have a background. That is,
 	/// if the window has any objects whose visibility will be toggled
 	bool transparent;
