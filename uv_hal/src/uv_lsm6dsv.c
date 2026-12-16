@@ -482,6 +482,16 @@ static void tilt_step(uv_lsm6dsv_st *this, uint16_t step_ms) {
 }
 
 
+int32_t uv_lsm6dsv_get_roll_mdeg(uv_lsm6dsv_st *this) {
+	return wrap(this->rollval - this->rolloffset);
+}
+
+
+int32_t uv_lsm6dsv_get_pitch_mdeg(uv_lsm6dsv_st *this) {
+	return wrap(this->pitchval - this->pitchoffset);
+}
+
+
 void uv_lsm6dsv_set_zero(uv_lsm6dsv_st *this) {
 	this->rolloffset = this->rollval;
 	this->pitchoffset = this->pitchval;

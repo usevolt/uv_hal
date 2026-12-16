@@ -216,6 +216,16 @@ static inline int16_t uv_lsm6dsv_get_pitch(uv_lsm6dsv_st *this) {
 }
 
 
+/// @brief: Returns the same angle as uv_lsm6dsv_get_roll, in 0.001 degrees.
+/// The extra digits are for scaling a narrow range smoothly, the accuracy of
+/// the sensor is not that good.
+int32_t uv_lsm6dsv_get_roll_mdeg(uv_lsm6dsv_st *this);
+
+
+/// @brief: Returns the same angle as uv_lsm6dsv_get_pitch, in 0.001 degrees.
+int32_t uv_lsm6dsv_get_pitch_mdeg(uv_lsm6dsv_st *this);
+
+
 /// @brief: Stores the current orientation as the zero point. Can be used to
 /// compensate the mounting angle of the circuit board.
 void uv_lsm6dsv_set_zero(uv_lsm6dsv_st *this);
