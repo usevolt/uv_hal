@@ -138,6 +138,13 @@ typedef enum {
 	// an empty name means the operator has not named the device yet.
 	// [0x85][NAME][name: REMOTE_DEV_NAME_MAX_LEN]
 	REMOTE_MSG_TYPE_NAME,
+	// Text typed at the sink (sink -> device), variable length:
+	// [0x85][UI_STRING][len][UTF-8 bytes: len]
+	// Goes to whatever asks for text on the device (see uv_ui_strinput.h, which
+	// also tells what the backspace and enter in it do). When nothing does, the
+	// device drops it. A longer text is sent as several messages, which are never
+	// split in the middle of a character.
+	REMOTE_MSG_TYPE_UI_STRING,
 	REMOTE_MSG_TYPE_COUNT
 } remote_msg_types_e;
 
@@ -322,6 +329,11 @@ typedef struct __attribute__((packed)) {
 #define REMOTE_MSG_TYPE_UI_LEN					REMOTE_UI_MSG_MAX_LEN
 #define REMOTE_MSG_TYPE_UI_INPUT_LEN			9
 #define REMOTE_MSG_TYPE_UI_ASSET_REQ_LEN		7
+/// @brief: Most text bytes one UI_STRING carries
+#define REMOTE_UI_STRING_MAX_LEN				32
+#define REMOTE_MSG_TYPE_UI_STRING_LEN(len)		(3 + (len))
+#define REMOTE_MSG_TYPE_UI_STRING_MAX_LEN		\
+		REMOTE_MSG_TYPE_UI_STRING_LEN(REMOTE_UI_STRING_MAX_LEN)
 #define REMOTE_MSG_TYPE_UI_ASSET_LEN			REMOTE_UI_MSG_MAX_LEN
 #define REMOTE_MSG_TYPE_IOT_CTRL_LEN			3
 #define REMOTE_MSG_TYPE_IOT_STATUS_LEN			4
@@ -458,6 +470,9 @@ static inline const char *remote_msg_type_to_str(remote_msg_types_e type) {
 		break;
 	case REMOTE_MSG_TYPE_NAME:
 		ret = "NAME";
+		break;
+	case REMOTE_MSG_TYPE_UI_STRING:
+		ret = "UI_STRING";
 		break;
 	default:
 		break;

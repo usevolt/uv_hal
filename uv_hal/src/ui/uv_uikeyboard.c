@@ -29,6 +29,7 @@
 #include "ui/uv_uikeyboard.h"
 #include <string.h>
 #include "uv_rtos.h"
+#include "uv_ui_strinput.h"
 
 #if CONFIG_UI
 
@@ -87,6 +88,11 @@ typedef struct {
 	int16_t pressed;
 	const char *title;
 	char *buffer;
+#if CONFIG_TARGET_LINUX || CONFIG_TARGET_WIN
+	uint16_t buf_len;
+	/// @brief: The line being typed with the physical keyboard
+	uv_ui_strline_st line;
+#endif
 	const uv_uistyle_st *style;
 } uv_uikeyboard_st;
 
@@ -114,6 +120,9 @@ static const uint8_t line_indents[] = {0, 1, 2, 2};
 /// @note: This is relative to the maximum line lengths!
 #define BUTTON_W			(LCD_W_PX / 12)
 
+/// @brief: The color of the line that is being typed with the physical keyboard
+#define LINE_C				C(0xFFFFB000)
+
 #define BUTTONS_START		(LCD_HPPT((int32_t) 1000 - KEYBOARD_HEIGHT_PPT) - 1)
 
 
@@ -128,7 +137,6 @@ enum {
 	KEY_SPACE
 };
 
-static void update_input(char *input, const uv_uistyle_st *style);
 
 
 
@@ -266,6 +274,31 @@ static void draw_key(int16_t key, const char *text, const char *alt,
 
 
 
+/// @brief: Draws the text that has been entered
+static void draw_text(void) {
+	int16_t x = LCD_WPPT(500);
+	int16_t y = this->style->font->char_height;
+	ui_align_e align = ALIGN_TOP_CENTER;
+#if CONFIG_TARGET_LINUX || CONFIG_TARGET_WIN
+	if (this->line.str[0] != '\0') {
+		// the line that is still being typed follows the text in another color
+		int16_t text_w = uv_ui_get_string_width(this->buffer, this->style->font);
+		int16_t line_w = uv_ui_get_string_width(this->line.str, this->style->font);
+		x -= (text_w + line_w) / 2;
+		align = ALIGN_TOP_LEFT;
+		uv_ui_draw_string(this->line.str, this->style->font,
+				x + text_w, y, align, LINE_C);
+	}
+	else {
+
+	}
+#endif
+	uv_ui_draw_string(this->buffer, this->style->font,
+			x, y, align, this->style->text_color);
+}
+
+
+
 static void draw(void *me, const uv_bounding_box_st *pbb) {
 	// background
 	uv_ui_clear(this->style->window_c);
@@ -274,7 +307,7 @@ static void draw(void *me, const uv_bounding_box_st *pbb) {
 			LCD_WPPT(500), 0, ALIGN_TOP_CENTER, this->style->text_color);
 
 	// draw current text
-	update_input(this->buffer, this->style);
+	draw_text();
 
 	// draw character buttons
 	for (int16_t i = 0; i < KEY_COUNT; i++) {
@@ -364,11 +397,116 @@ static int16_t get_press(uv_touch_st *touch) {
 }
 
 
-static void update_input(char *input, const uv_uistyle_st *style) {
-	// clear all previous texts
-	uv_ui_draw_string(input, style->font, LCD_WPPT(500), style->font->char_height,
-			ALIGN_TOP_CENTER, style->text_color);
+#if CONFIG_TARGET_LINUX || CONFIG_TARGET_WIN
+/// @brief: Gives one key to the line that is being typed with the physical
+/// keyboard, and what comes out of it to the string input
+static void line_key(const char *key) {
+	size_t len = strlen(this->buffer);
+	const char *str = uv_ui_strline_key(&this->line, key,
+			((len + 1) < this->buf_len) ? (uint16_t) (this->buf_len - len - 1) : 0);
+	if (str != NULL) {
+		(void) uv_ui_strinput_put(str);
+	}
+	else {
 
+	}
+	if (this->line.str[0] != '\0') {
+		this->autocaps = false;
+	}
+	else {
+
+	}
+	uv_ui_refresh(this);
+}
+
+
+
+/// @brief: Reads the physical keyboard. The characters are collected to a line,
+/// which is given to the string input on enter. Enter on an empty line accepts
+/// the text. Backspace takes effect right away, also on the text given earlier.
+///
+/// @return: True if the user canceled with Esc
+static bool step_physical_keys(void) {
+	bool ret = false;
+	char c;
+	while (!ret &&
+			((c = uv_ui_get_key_press()) != '\0')) {
+		if ((c == '\n') || (c == '\r')) {
+			line_key(UV_UI_STRINPUT_ENTER);
+		}
+		else if ((c == '\b') || (c == 0x7f)) {
+			line_key(UV_UI_STRINPUT_BACKSPACE);
+		}
+		else if (c == 0x1b) {
+			ret = true;
+		}
+		else {
+			char key[3] = { c, '\0', '\0' };
+			if (((uint8_t) c & 0xE0u) == 0xC0u) {
+				// two-byte UTF-8 character, the rest of it is the next key
+				key[1] = uv_ui_get_key_press();
+			}
+			else {
+
+			}
+			line_key(key);
+		}
+	}
+	return ret;
+}
+#endif
+
+
+
+/// @brief: Handles the click of an on-screen key
+static void key_clicked(int16_t key) {
+	if (key == KEY_SHIFT) {
+		if (this->autocaps) {
+			// the automatic upper case is what the user sees as shift
+			// being on, so this is the press that turns it off
+			this->autocaps = false;
+			this->shift = false;
+		}
+		else {
+			this->shift = !this->shift;
+		}
+	}
+	else if (key == KEY_BACKSPACE) {
+		if (this->buffer[0] == '\0') {
+			// first character defaults to uppercase
+			this->autocaps = true;
+		}
+		else {
+
+		}
+#if CONFIG_TARGET_LINUX || CONFIG_TARGET_WIN
+		line_key(UV_UI_STRINPUT_BACKSPACE);
+#else
+		(void) uv_ui_strinput_put(UV_UI_STRINPUT_BACKSPACE);
+#endif
+	}
+	else {
+#if CONFIG_TARGET_LINUX || CONFIG_TARGET_WIN
+		// the line comes before what is pressed after it
+		const char *line = uv_ui_strline_take(&this->line);
+		if (line != NULL) {
+			(void) uv_ui_strinput_put(line);
+		}
+		else {
+
+		}
+#endif
+		if (key == KEY_ENTER) {
+			(void) uv_ui_strinput_put(UV_UI_STRINPUT_ENTER);
+		}
+		else if (uv_ui_strinput_put((key == KEY_SPACE) ? " " : key_text(key))) {
+			this->autocaps = false;
+		}
+		else {
+
+		}
+	}
+	uv_ui_refresh(this);
 }
 
 
@@ -399,7 +537,20 @@ bool uv_uikeyboard_show(const char *title, char *buffer,
 		// initialize it to zero-length string
 		buffer[0] = '\0';
 	}
-	uint16_t input_len = strlen(buffer);
+
+#if CONFIG_TARGET_LINUX || CONFIG_TARGET_WIN
+	// the text to return to if the user cancels
+	char original[strlen(buffer) + 1];
+	strcpy(original, buffer);
+	uv_ui_strline_clear(&this->line);
+	this->buf_len = buf_len;
+	// discard any keys queued before the keyboard was opened
+	while (uv_ui_get_key_press() != '\0') { }
+#endif
+
+	// the on-screen keys, the physical keyboard and the other sources all
+	// edit the buffer through the string input
+	uv_ui_strinput_begin(buffer, buf_len);
 
 	while (true) {
 		uint16_t step_ms = 20;
@@ -407,54 +558,45 @@ bool uv_uikeyboard_show(const char *title, char *buffer,
 
 		int16_t key = get_press(uv_uidisplay_get_touch(this));
 		if (key != KEY_NONE) {
-			if (key == KEY_SHIFT) {
-				if (this->autocaps) {
-					// the automatic upper case is what the user sees as shift
-					// being on, so this is the press that turns it off
-					this->autocaps = false;
-					this->shift = false;
-				}
-				else {
-					this->shift = !this->shift;
-				}
+			key_clicked(key);
+		}
+		else {
+
+		}
+
+#if CONFIG_TARGET_LINUX || CONFIG_TARGET_WIN
+		if (step_physical_keys()) {
+			uv_ui_strinput_end();
+			strcpy(buffer, original);
+			ret = false;
+			break;
+		}
+		else {
+
+		}
+#endif
+
+		uint8_t events = uv_ui_strinput_get_events();
+		if ((events & UV_UI_STRINPUT_EVENT_ENTER) != 0) {
+			uv_ui_strinput_end();
+			// replace added new lines with spaces
+			for (int16_t i = 0; i < strlen(buffer); i++) {
+				if (buffer[i] == '\n') buffer[i] = ' ';
 			}
-			else if (key == KEY_ENTER) {
-				// replace added new lines with spaces
-				for (int16_t i = 0; i < strlen(buffer); i++) {
-					if (buffer[i] == '\n') buffer[i] = ' ';
-				}
-				ret = input_len ? true : false;
-				break;
+			ret = (buffer[0] != '\0');
+			break;
+		}
+		else if ((events & UV_UI_STRINPUT_EVENT_CHANGED) != 0) {
+			if (buffer[0] != '\0') {
+				this->autocaps = false;
 			}
-			else if (key == KEY_BACKSPACE) {
-				if (input_len) {
-					// a character can be several bytes of UTF-8 (ä, ö), and
-					// leaving half of a sequence behind would render as garbage
-					input_len--;
-					while ((input_len > 0) &&
-							(((uint8_t) this->buffer[input_len] & 0xC0u) == 0x80u)) {
-						input_len--;
-					}
-				}
-				else {
-					// first character defaults to uppercase
-					this->autocaps = true;
-				}
-				this->buffer[input_len] = '\0';
-				update_input(this->buffer, this->style);
-			}
-			// normal character pressed
 			else {
-				const char *str = (key == KEY_SPACE) ? " " : key_text(key);
-				uint16_t len = strlen(str);
-				if ((input_len + len) < buf_len) {
-					memcpy(&this->buffer[input_len], str, len);
-					input_len += len;
-					this->buffer[input_len] = '\0';
-					this->autocaps = false;
-					update_input(this->buffer, this->style);
-				}
+
 			}
+			uv_ui_refresh(this);
+		}
+		else {
+
 		}
 
 		uv_rtos_task_delay(step_ms);

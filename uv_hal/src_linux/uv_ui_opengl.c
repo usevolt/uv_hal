@@ -1581,6 +1581,19 @@ static void char_callback(GLFWwindow* window, unsigned int codepoint) {
 		uv_ring_buffer_push(&this->key_press, &c);
 		taskEXIT_CRITICAL();
 	}
+	else if (codepoint < 0x800) {
+		// queued as UTF-8, which is what the strings of the UI are in. This
+		// covers the Nordic letters.
+		char lead = (char) (0xC0 | (codepoint >> 6));
+		char trail = (char) (0x80 | (codepoint & 0x3F));
+		taskENTER_CRITICAL();
+		uv_ring_buffer_push(&this->key_press, &lead);
+		uv_ring_buffer_push(&this->key_press, &trail);
+		taskEXIT_CRITICAL();
+	}
+	else {
+		// the fonts have no glyphs for the rest
+	}
 }
 
 static void cursor_position_callback(GLFWwindow* window, double xpos, double ypos) {
