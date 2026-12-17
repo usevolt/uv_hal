@@ -308,6 +308,14 @@ void uv_ui_remote_frame_sent(void);
 void uv_ui_remote_input_inject(uint8_t action, int16_t x, int16_t y,
 		int16_t scroll, char key);
 
+/// @brief: Gives text typed at the sink to whatever asks for text on this device,
+/// see uv_ui_strinput.h. It's dropped if nothing does. Called from the transport
+/// rx handler.
+///
+/// @param data: UTF-8, not null-terminated
+/// @param len: Length in bytes, REMOTE_UI_STRING_MAX_LEN at most
+void uv_ui_remote_string_inject(const uint8_t *data, uint8_t len);
+
 /// @brief: Returns the latched remote touch state. Consumed by the public
 /// uv_ui_get_touch() wrapper.
 bool uv_ui_remote_get_touch(int16_t *x, int16_t *y);

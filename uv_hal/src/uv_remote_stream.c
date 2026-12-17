@@ -10,7 +10,7 @@
 
 
 // Lengths of all REMOTE message types, in the same order as
-// remote_msg_types_e. Variable-length types (CAN, UI, UI_ASSET) list their
+// remote_msg_types_e. Variable-length types (CAN, UI, UI_ASSET, ...) list their
 // maximum here; the framer patches in the exact length once it has read the
 // length byte.
 const uint8_t remote_msg_type_len[REMOTE_MSG_TYPE_COUNT + 1] = {
@@ -33,6 +33,7 @@ const uint8_t remote_msg_type_len[REMOTE_MSG_TYPE_COUNT + 1] = {
 		REMOTE_MSG_TYPE_SDO_RES_MAX_LEN,
 		REMOTE_MSG_TYPE_NAME_REQ_LEN,
 		REMOTE_MSG_TYPE_NAME_LEN,
+		REMOTE_MSG_TYPE_UI_STRING_MAX_LEN,
 		0
 };
 
@@ -154,6 +155,16 @@ static void stream_feed_byte(remote_stream_st *s, uint8_t c,
 				remote_stream_reset(s);
 			}
 			else {
+			}
+		}
+		else if ((s->receiving_type == REMOTE_MSG_TYPE_UI_STRING) &&
+				(s->byte_count == 3)) {
+			// an empty string is not a message anybody sends
+			if ((c == 0) || (c > REMOTE_UI_STRING_MAX_LEN)) {
+				remote_stream_reset(s);
+			}
+			else {
+				s->msg_len = REMOTE_MSG_TYPE_UI_STRING_LEN(c);
 			}
 		}
 		else if (s->byte_count == s->msg_len) {

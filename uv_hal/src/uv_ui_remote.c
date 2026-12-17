@@ -28,6 +28,8 @@
 
 #include "uv_ui_common.h"
 #include <string.h>
+#include "uv_remote_proto.h"
+#include "uv_ui_strinput.h"
 
 #if CONFIG_UI && CONFIG_UI_REMOTE
 
@@ -333,6 +335,15 @@ void uv_ui_remote_input_inject(uint8_t action, int16_t x, int16_t y,
 	if (key != '\0') {
 		this->in_key = key;
 	}
+}
+
+
+void uv_ui_remote_string_inject(const uint8_t *data, uint8_t len) {
+	char str[REMOTE_UI_STRING_MAX_LEN + 1];
+	uint8_t l = MIN(len, REMOTE_UI_STRING_MAX_LEN);
+	memcpy(str, data, l);
+	str[l] = '\0';
+	(void) uv_ui_strinput_put(str);
 }
 
 
