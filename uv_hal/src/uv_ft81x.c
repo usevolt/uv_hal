@@ -480,6 +480,43 @@ static uint32_t ft81x_asset_read(uint8_t kind, const char *name,
 uv_ft81x_st ft81x;
 #define this (&ft81x)
 
+/// @brief: Pixel clock divider written to REG_PCLK. Zero after a chip reset,
+/// so reading it back tells if the chip has lost its configuration.
+#define FT81X_PCLK_DIV			((uint8_t) ((60000000 / CONFIG_FT81X_PCLK_HZ) % 0x7F))
+
+/// @brief: Maximum time to wait for the display list swap. A swap takes one
+/// frame at most, so running out of this means that the chip is not working.
+#define DLSWAP_TIMEOUT_MS		500
+
+/// @brief: How many loaded bitmaps can be reloaded after the chip was reset
+#ifndef CONFIG_FT81X_MEDIA_MAXCOUNT
+#define CONFIG_FT81X_MEDIA_MAXCOUNT		64
+#endif
+
+/// @brief: The bitmaps that are loaded to RAM_G. A chip reset clears RAM_G, and
+/// this is what tells which files have to be loaded there again. The filename is
+/// kept to notice bitmaps whose memory has been taken to other use without
+/// freeing them.
+static struct {
+	uv_uimedia_st *bitmap;
+	const char *filename;
+} media_reg[CONFIG_FT81X_MEDIA_MAXCOUNT];
+static uint16_t media_reg_count = 0;
+// true once a bitmap didn't fit in the list, i.e. the list is not complete
+static bool media_reg_overflow = false;
+
+// the chip is being started or recovered, i.e. recovery must not be started
+static bool recovering = false;
+// the content of the chip was found to be invalid, recover on the next frame
+static bool recover_req = false;
+// the whole screen has to be drawn again
+static bool refresh_req = false;
+// touchscreen calibration, which a chip reset clears
+static ui_transfmat_st touch_mat;
+static bool touch_mat_set = false;
+
+static void ft81x_recover(void);
+
 /// @brief: Defines the bitmap handle start for graphics
 #define GRAPHIC_HANDLE			0
 /// @brief: Defines the number of handles used for graphics
@@ -505,12 +542,14 @@ static void init_values(void) {
 
 
 
-bool uv_ui_init(void) {
+/// @brief: Resets the FT81X and configures everything that a reset clears: the
+/// display registers, the backlight and the fonts. Media bitmaps are not loaded.
+///
+/// @return: True if the chip answered
+static bool ft81x_start(void) {
 	bool ret = false;
 
 	this->dl_index = 0;
-	this->dl_index_max = 0;
-	this->backlight = 50;
 	this->mask.x = 0;
 	this->mask.y = 0;
 	this->mask.width = LCD_W_PX;
@@ -559,8 +598,7 @@ bool uv_ui_init(void) {
 		uv_ui_clear_impl(C(0xFFFFFFFF));
 		uv_ui_dlswap_impl();
 
-		uint8_t pclk = (60000000 / CONFIG_FT81X_PCLK_HZ) % 0x7F;
-		write8(REG_PCLK, pclk);
+		write8(REG_PCLK, FT81X_PCLK_DIV);
 
 		// set backlight PWM to half brightness
 		write16(REG_PWM_HZ, CONFIG_FT81X_BACKLIGHT_PWM_FREQ_HZ);
@@ -596,6 +634,27 @@ bool uv_ui_init(void) {
 		// let the project install custom fonts (ASCII + Nordic glyphs) over the
 		// ROM fonts on the slots that render translatable text
 		uv_ui_load_custom_fonts();
+		ret = true;
+	}
+	else {
+		printf("Couldn't read FT81X device ID.\n");
+	}
+	return ret;
+}
+
+
+bool uv_ui_init(void) {
+	bool ret = false;
+
+	this->dl_index_max = 0;
+	this->backlight = 50;
+
+	// nothing to recover yet, the chip is only being started
+	recovering = true;
+	bool started = ft81x_start();
+	recovering = false;
+
+	if (started) {
 #if CONFIG_UI_REMOTE
 		// a mirroring sink asks for images by name; this is what fetches them
 		uv_ui_remote_set_asset_provider(&ft81x_asset_size, &ft81x_asset_read);
@@ -614,7 +673,6 @@ bool uv_ui_init(void) {
 		}
 	}
 	else {
-		printf("Couldn't read FT81X device ID.\n");
 	}
 	return ret;
 }
@@ -1027,7 +1085,26 @@ static void draw_line(char *str, ui_font_st *font,
 
 
 
+/// @brief: Returns true if the chip doesn't have the configuration given to it,
+/// i.e. it has been reset or it doesn't answer.
+static bool ft81x_is_lost(void) {
+	bool ret = true;
+	// read multiple times, a single disturbed read is not a reason to reset
+	for (uint8_t i = 0; i < 3u; i++) {
+		if (read8(REG_PCLK) == FT81X_PCLK_DIV) {
+			ret = false;
+			break;
+		}
+		else {
+		}
+	}
+	return ret;
+}
+
+
 void uv_ui_dlswap_impl(void) {
+	bool lost = (!recovering) && (recover_req || ft81x_is_lost());
+
 	writedl(DISPLAY());
 	write8(REG_DLSWAP, 0x2);
 	DEBUG("ramdl index: 0x%x\n", (unsigned int) this->dl_index);
@@ -1037,15 +1114,21 @@ void uv_ui_dlswap_impl(void) {
 	this->dl_index = 0;
 	init_values();
 	DEBUG("\n\ndlswap\n\n");
-	uint8_t dl;
-	while (true) {
-		// wait until the dlswap register reads as 0.
-		// It is safe to write to RAMDL after it.
-		dl = read8(REG_DLSWAP);
-		if (dl == 0) {
-			break;
+	TickType_t start = xTaskGetTickCount();
+	// wait until the dlswap register reads as 0.
+	// It is safe to write to RAMDL after it.
+	while ((!lost) && (read8(REG_DLSWAP) != 0)) {
+		if ((xTaskGetTickCount() - start) > pdMS_TO_TICKS(DLSWAP_TIMEOUT_MS)) {
+			lost = true;
 		}
-		uv_rtos_task_yield();
+		else {
+			uv_rtos_task_yield();
+		}
+	}
+	if (lost && !recovering) {
+		ft81x_recover();
+	}
+	else {
 	}
 	// set the vertex format to pixel precision
 	writedl(VERTEX_FORMAT(0));
@@ -1119,7 +1202,8 @@ __attribute__((weak)) void uv_ui_load_custom_fonts(void) {
 
 
 // bytes streamed from external memory to RAM_G per chunk
-#define FONT_LOAD_CHUNK		512
+// (kept small, as a font can be loaded from deep in the UI when recovering)
+#define FONT_LOAD_CHUNK		128
 
 #if CONFIG_UI_REMOTE
 /// @brief: Answers a mirroring sink's request for an image, by reading the file
@@ -1278,6 +1362,98 @@ static void ft81x_cmd_memcpy(uint32_t dest, uint32_t src, uint32_t num) {
 	this->cmdwriteaddr = (this->cmdwriteaddr + 16) % RAMCMD_SIZE;
 	write16(REG_CMD_WRITE, this->cmdwriteaddr);
 	cmd_wait();
+}
+
+
+/// @brief: Removes the bitmap from the list of loaded bitmaps
+static void media_unregister(const uv_uimedia_st *bitmap) {
+	uint16_t count = 0;
+	for (uint16_t i = 0; i < media_reg_count; i++) {
+		if (media_reg[i].bitmap != bitmap) {
+			media_reg[count] = media_reg[i];
+			count++;
+		}
+		else {
+		}
+	}
+	media_reg_count = count;
+}
+
+
+/// @brief: Returns true if the pointer read from RAM_G is one of the loaded
+/// bitmaps. If it is not, RAM_G has lost its content and the pointer can't be used.
+static bool media_is_registered(const uv_uimedia_st *bitmap) {
+	bool ret = media_reg_overflow;
+	for (uint16_t i = 0; i < media_reg_count; i++) {
+		if (media_reg[i].bitmap == bitmap) {
+			ret = true;
+			break;
+		}
+		else {
+		}
+	}
+	return ret;
+}
+
+
+/// @brief: Adds the bitmap to the list of loaded bitmaps
+static void media_register(uv_uimedia_st *bitmap) {
+	media_unregister(bitmap);
+	if (media_reg_count < CONFIG_FT81X_MEDIA_MAXCOUNT) {
+		media_reg[media_reg_count].bitmap = bitmap;
+		media_reg[media_reg_count].filename = bitmap->filename;
+		media_reg_count++;
+	}
+	else {
+		media_reg_overflow = true;
+		// the bitmap works, but it is not reloaded if the chip gets reset
+		printf("FT81X: too many bitmaps, %s is not recoverable\n", bitmap->filename);
+	}
+}
+
+
+/// @brief: Resets a chip that has stopped working or lost its configuration and
+/// puts back everything that was in it. Called only from between two frames, on
+/// the task that draws the UI.
+static void ft81x_recover(void) {
+	recovering = true;
+	recover_req = false;
+	uv_terminal_enable(TERMINAL_CAN);
+	printf("FT81X stopped responding, restarting it\n");
+
+	// RAM_G is cleared, fonts and bitmaps are loaded there from the start again
+	ft81x_alloc_next = 0;
+	if (ft81x_start()) {
+		if (touch_mat_set) {
+			uv_ui_touchscreen_set_transform_matrix(&touch_mat);
+		}
+		else {
+		}
+
+		// loading a bitmap adds it back to the list. It never gets ahead of
+		// the index being read here.
+		uint16_t count = media_reg_count;
+		media_reg_count = 0;
+		for (uint16_t i = 0; i < count; i++) {
+			uv_uimedia_st *bitmap = media_reg[i].bitmap;
+			const char *filename = media_reg[i].filename;
+			if ((bitmap->filename == filename) &&
+					(bitmap->type == UV_UIMEDIA_IMAGE)) {
+				bool visible = bitmap->visible;
+				(void) uv_uimedia_newbitmapexmem(bitmap, media_exmem, filename);
+				bitmap->visible = visible;
+			}
+			else {
+				// the memory is in other use, the bitmap doesn't exist anymore
+			}
+		}
+		printf("FT81X restarted\n");
+	}
+	else {
+		// tried again on the next frame
+	}
+	refresh_req = true;
+	recovering = false;
 }
 
 
@@ -1514,6 +1690,7 @@ uint32_t uv_uimedia_newbitmapexmem(uv_uimedia_st *bitmap,
 		hdr[1] = (uint32_t)(uintptr_t) bitmap;
 		writestr(header_addr, (const char *) hdr, NULL, FT81X_ALLOC_HEADER_SIZE);
 		ft81x_alloc_next = header_addr + FT81X_ALLOC_HEADER_SIZE + bitmap->size;
+		media_register(bitmap);
 	}
 
 	return size;
@@ -1527,6 +1704,7 @@ void uv_uimedia_free(uv_uimedia_st *bitmap) {
 	uv_ui_remote_asset_cancel(UV_UI_REMOTE_ASSET_KIND_BITMAP,
 			uv_ui_remote_bitmap_id(bitmap));
 #endif
+	media_unregister(bitmap);
 	if (bitmap->addr < FT81X_ALLOC_HEADER_SIZE) {
 		memset(bitmap, 0, sizeof(*bitmap));
 	}
@@ -1547,6 +1725,14 @@ void uv_uimedia_free(uv_uimedia_st *bitmap) {
 			uint32_t owner = read32(cur + 4);
 			uv_uimedia_st *owner_bmp = (uv_uimedia_st *)(uintptr_t) owner;
 			uint32_t cur_block_size = FT81X_ALLOC_HEADER_SIZE + cur_size;
+			if (!media_is_registered(owner_bmp) ||
+					(cur_block_size > (ft81x_alloc_next - cur))) {
+				// the chip has been reset, everything is loaded again
+				recover_req = true;
+				break;
+			}
+			else {
+			}
 
 			uint32_t remaining = cur_block_size;
 			uint32_t chunk_dest = dest;
@@ -1804,6 +1990,8 @@ void uv_ui_touchscreen_calibrate(ui_transfmat_st *transform_matrix) {
 		transform_matrix->mat[3] = read32(REG_TOUCH_TRANSFORM_D);
 		transform_matrix->mat[4] = read32(REG_TOUCH_TRANSFORM_E);
 		transform_matrix->mat[5] = read32(REG_TOUCH_TRANSFORM_F);
+		touch_mat = *transform_matrix;
+		touch_mat_set = true;
 	}
 }
 
@@ -1811,6 +1999,8 @@ void uv_ui_touchscreen_calibrate(ui_transfmat_st *transform_matrix) {
 
 void uv_ui_touchscreen_set_transform_matrix(ui_transfmat_st *transform_matrix) {
 	if (transform_matrix != NULL) {
+		touch_mat = *transform_matrix;
+		touch_mat_set = true;
 		write32(REG_TOUCH_TRANSFORM_A, transform_matrix->mat[0]);
 		write32(REG_TOUCH_TRANSFORM_B, transform_matrix->mat[1]);
 		write32(REG_TOUCH_TRANSFORM_C, transform_matrix->mat[2]);
@@ -1957,9 +2147,12 @@ void uv_ui_set_mask_impl(int16_t x, int16_t y, int16_t width, int16_t height) {
 
 
 
-// Returns true if the hardware requestes the UI to refresh. On FT81X this never happens
+// Returns true if the hardware requestes the UI to refresh. On FT81X this happens
+// when the chip had to be restarted
 bool uv_ui_get_refresh_request(void) {
-	return false;
+	bool ret = refresh_req;
+	refresh_req = false;
+	return ret;
 }
 
 
