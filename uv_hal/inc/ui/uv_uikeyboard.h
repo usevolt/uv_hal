@@ -43,6 +43,11 @@
 ///
 /// @note: The keyboard takes the ownership of the whole LCD screen
 ///
+/// @note: The text can also be given with the string input interface, see
+/// uv_ui_strinput.h. The simulators use it for the PC's keyboard: the typed line
+/// is added to the text on enter, and enter on an empty line accepts the text.
+/// Esc cancels, which leaves *buffer* as it was.
+///
 /// @return: True if the user entered any text, false if keyboard was canceled
 ///
 /// @param title: One line info text which will be shown on top of the text area

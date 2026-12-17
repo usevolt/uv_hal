@@ -80,14 +80,37 @@
 // RAM buffer size of W25Q128 Page but in 16-bit
 static spi_data_t buffer[W25Q128_PAGE_SIZE + 4];
 
+// The chip and *buffer* are used from multiple tasks, e.g. from the UI and from
+// the terminal. Recursive, since the file functions call each other.
+static SemaphoreHandle_t mutex = NULL;
+
+static void lock(void) {
+	if (mutex != NULL) {
+		(void) xSemaphoreTakeRecursive(mutex, portMAX_DELAY);
+	}
+	else {
+		// not initialized
+	}
+}
+
+static void unlock(void) {
+	if (mutex != NULL) {
+		(void) xSemaphoreGiveRecursive(mutex);
+	}
+	else {
+	}
+}
+
 
 bool uv_exmem_is_busy(uv_w25q128_st *this) {
 	spi_data_t read[2] = {};
 	spi_data_t write[2] = {};
 	write[0] = CMD_READ_STATUS_REGISTER_1;
+	lock();
 	uv_gpio_set(this->ssel_io, false);
 	uv_spi_readwrite_sync(this->spi, 0, write, read, 8, 2);
 	uv_gpio_set(this->ssel_io, true);
+	unlock();
 	return (read[1] & (1 << 0));
 }
 
@@ -98,7 +121,13 @@ uv_errors_e uv_w25q128_init(uv_w25q128_st *this, spi_e spi,
 	this->spi = spi;
 	this->ssel_io = ssel_io;
 	this->data_location = 0;
+	if (mutex == NULL) {
+		mutex = xSemaphoreCreateRecursiveMutex();
+	}
+	else {
+	}
 
+	lock();
 	spi_data_t read[6] = {};
 	spi_data_t write[6] = {};
 	write[0] = CMD_MANUFACTURER_DEVICE_ID;
@@ -116,6 +145,7 @@ uv_errors_e uv_w25q128_init(uv_w25q128_st *this, spi_e spi,
 				read[5]);
 	}
 
+	unlock();
 	return ret;
 }
 
@@ -123,6 +153,7 @@ uv_errors_e uv_w25q128_init(uv_w25q128_st *this, spi_e spi,
 void *uv_w25q128_read(uv_w25q128_st *this,
 		int32_t address, int32_t byte_count, void *dest) {
 	void *ret = dest;
+	lock();
 	while (uv_exmem_is_busy(this)) {
 		uv_rtos_task_yield();
 	}
@@ -164,6 +195,7 @@ void *uv_w25q128_read(uv_w25q128_st *this,
 		}
 	}
 
+	unlock();
 	return ret;
 }
 
@@ -171,6 +203,7 @@ void *uv_w25q128_read(uv_w25q128_st *this,
 bool uv_w25q128_write(uv_w25q128_st *this,
 		uint32_t address, void *src, int32_t byte_count) {
 	bool ret = true;
+	lock();
 
 	// check for overindexing
 	if (address + byte_count >= W25Q128_PAGE_COUNT * W25Q128_PAGE_SIZE) {
@@ -228,12 +261,14 @@ bool uv_w25q128_write(uv_w25q128_st *this,
 	}
 
 
+	unlock();
 	return ret;
 }
 
 
 bool uv_w25q128_clear(uv_w25q128_st *this) {
 	bool ret = true;
+	lock();
 
 	while (uv_exmem_is_busy(this)) {
 		uv_rtos_task_yield();
@@ -249,12 +284,14 @@ bool uv_w25q128_clear(uv_w25q128_st *this) {
 	uv_spi_write_sync(this->spi, 0, buffer, 8, 1);
 	uv_gpio_set(this->ssel_io, true);
 
+	unlock();
 	return ret;
 }
 
 
 bool uv_w25q128_clear_sector_at(uv_w25q128_st *this, uint32_t address) {
 	bool ret = true;
+	lock();
 	while (uv_exmem_is_busy(this)) {
 		uv_rtos_task_yield();
 	}
@@ -275,6 +312,7 @@ bool uv_w25q128_clear_sector_at(uv_w25q128_st *this, uint32_t address) {
 	uv_gpio_set(this->ssel_io, true);
 
 
+	unlock();
 	return ret;
 }
 
@@ -299,26 +337,60 @@ uint8_t exmem_clear_req = 0;
 #define FILE_SIZE(fd)			(sizeof(fd) + EXMEM_FILENAME_LEN + fd.file_size)
 
 #define EXMEM_EMPTY_ADDR		(0xFFFFFFFF)
+#define EXMEM_SIZE				(W25Q128_SECTOR_COUNT * W25Q128_SECTOR_SIZE)
+
+
+/// @brief: Returns true if the file descriptor read from *addr* can be real.
+/// A file that wouldn't fit in the memory from its location can only be
+/// garbage, e.g. file data overwritten on top of a descriptor. Following its
+/// file_size would jump out of the memory or wrap the address around, which
+/// would loop the file searches forever.
+static bool fd_valid(uint32_t addr, const uv_fd_st *fd) {
+	return (addr < EXMEM_SIZE) && (fd->file_size <= (EXMEM_SIZE - addr));
+}
+
+
+/// @brief: Returns the sector aligned address where the file chain ends,
+/// i.e. everything below it is used by files, deleted files or garbage.
+static uint32_t exmem_end_addr(uv_w25q128_st *this) {
+	uv_fd_st fd;
+	uint32_t addr = 0;
+	uv_w25q128_read(this, addr, sizeof(fd), &fd);
+	while ((fd.data_addr != EXMEM_EMPTY_ADDR) && (addr < EXMEM_SIZE)) {
+		if (!fd_valid(addr, &fd)) {
+			// garbage descriptor: the chain can't be followed past it
+			addr += W25Q128_SECTOR_SIZE;
+			break;
+		}
+		else {
+			uint32_t next = addr + fd.file_size + W25Q128_SECTOR_SIZE - 1;
+			next -= next % W25Q128_SECTOR_SIZE;
+			// the descriptor itself takes the first sector even if the file is empty
+			addr = (next > addr) ? next : (addr + W25Q128_SECTOR_SIZE);
+		}
+		if (addr < EXMEM_SIZE) {
+			uv_w25q128_read(this, addr, sizeof(fd), &fd);
+		}
+		else {
+		}
+	}
+	return (addr < EXMEM_SIZE) ? addr : EXMEM_SIZE;
+}
+
 
 void uv_w25q128_step(uv_w25q128_st *this, uint16_t step_ms) {
-	uv_fd_st fd;
 	if (exmem_write_req) {
 		uv_exmem_write(this, exmem_filename_buffer, exmem_file_size,
 				exmem_data_buffer, exmem_write_req, exmem_data_offset);
 		exmem_write_req = 0;
 	}
 	else if (exmem_clear_req) {
-		// clear all data from the memory
-		uint32_t addr = 0;
-		uv_w25q128_read(this, addr, sizeof(fd), &fd);
-		while (fd.data_addr != EXMEM_EMPTY_ADDR &&
-				(addr < W25Q128_SECTOR_COUNT * W25Q128_SECTOR_SIZE)) {
-			for (uint32_t i = 0; i < (fd.file_size / W25Q128_SECTOR_SIZE + 1); i++) {
-				uv_w25q128_clear_sector_at(this, addr + i * W25Q128_SECTOR_SIZE);
-			}
-			addr += (fd.file_size + W25Q128_SECTOR_SIZE - 1);
-			addr -= addr % W25Q128_SECTOR_SIZE;
-			uv_w25q128_read(this, addr, sizeof(fd), &fd);
+		// clear all data from the memory. The whole range up to the end of the
+		// file chain is erased, so that file data spilled over a sector border
+		// cannot survive the clear as a garbage descriptor.
+		uint32_t end = exmem_end_addr(this);
+		for (uint32_t addr = 0; addr < end; addr += W25Q128_SECTOR_SIZE) {
+			uv_w25q128_clear_sector_at(this, addr);
 		}
 		exmem_clear_req = 0;
 	}
@@ -344,7 +416,14 @@ static int32_t get_free_addr(uv_w25q128_st *this, uint32_t filesize) {
 			size = W25Q128_SECTOR_SIZE;
 		}
 
-		if (fd.data_addr == EXMEM_DELETED_ADDR) {
+		if ((fd.data_addr != EXMEM_EMPTY_ADDR) && !fd_valid(addr, &fd)) {
+			// garbage descriptor: never place a file over it, step past
+			// its sector instead of following its size
+			size = W25Q128_SECTOR_SIZE;
+			free_space = 0;
+			free_space_addr = addr + size + sizeof(fd);
+		}
+		else if (fd.data_addr == EXMEM_DELETED_ADDR) {
 			free_space += size;
 		}
 		else if (fd.data_addr == EXMEM_EMPTY_ADDR) {
@@ -375,6 +454,7 @@ uint32_t uv_exmem_read(uv_w25q128_st *this, char *filename,
 		void *dest, uint32_t max_len, uint32_t offset) {
 	// try to find the file
 	uint32_t ret = 0;
+	lock();
 	uv_fd_st fd;
 	if (uv_exmem_find(this, filename, &fd)) {
 		// match found, copy the data to destination
@@ -387,6 +467,7 @@ uint32_t uv_exmem_read(uv_w25q128_st *this, char *filename,
 		}
 		ret = len;
 	}
+	unlock();
 	return ret;
 }
 
@@ -411,6 +492,7 @@ uint32_t uv_exmem_read_fd(uv_w25q128_st *this, uv_fd_st *fd,
 uint32_t uv_exmem_write(uv_w25q128_st *this, char *filename, uint32_t filesize,
 		void *src, uint32_t len, uint32_t offset) {
 	uint32_t ret = 0;
+	lock();
 	uv_fd_st fd;
 	memset(fd.filename, 0, sizeof(fd.filename));
 	strncpy(fd.filename, filename, strlen(filename));
@@ -495,18 +577,24 @@ uint32_t uv_exmem_write(uv_w25q128_st *this, char *filename, uint32_t filesize,
 	else {
 	}
 
+	unlock();
 	return ret;
 }
 
 
 bool uv_exmem_find(uv_w25q128_st *this, char *filename, uv_fd_st *dest) {
 	bool ret = false;
+	lock();
 	uint32_t addr = 0;
 	uv_w25q128_read(this, addr, sizeof(*dest), dest);
 	while (dest->data_addr != EXMEM_EMPTY_ADDR &&
 			(addr < W25Q128_SECTOR_COUNT * W25Q128_SECTOR_SIZE)) {
+		if (!fd_valid(addr, dest)) {
+			// garbage descriptor, the files end here
+			break;
+		}
 		if (dest->data_addr != EXMEM_DELETED_ADDR) {
-			if (strcmp(filename, dest->filename) == 0) {
+			if (strncmp(filename, dest->filename, EXMEM_FILENAME_LEN) == 0) {
 				ret = true;
 			}
 		}
@@ -523,16 +611,22 @@ bool uv_exmem_find(uv_w25q128_st *this, char *filename, uv_fd_st *dest) {
 		// file not found, copy place for a new file to *dest*
 		dest->data_addr = addr + sizeof(*dest);
 	}
+	unlock();
 	return ret;
 }
 
 bool uv_exmem_index(uv_w25q128_st *this, uint32_t index, uv_fd_st *dest) {
 	bool ret = false;
+	lock();
 	uint32_t addr = 0;
 	uv_w25q128_read(this, addr, sizeof(*dest), dest);
 	while (dest->data_addr != EXMEM_EMPTY_ADDR &&
 			(addr < W25Q128_SECTOR_COUNT * W25Q128_SECTOR_SIZE)) {
-		if (dest->data_addr == EXMEM_DELETED_ADDR) {
+		if (!fd_valid(addr, dest)) {
+			// garbage descriptor, the files end here
+			break;
+		}
+		else if (dest->data_addr == EXMEM_DELETED_ADDR) {
 			// jump to the end of this file, aligned with the memory sector size
 			addr += (dest->file_size + W25Q128_SECTOR_SIZE - 1);
 			addr -= addr % W25Q128_SECTOR_SIZE;
@@ -555,12 +649,14 @@ bool uv_exmem_index(uv_w25q128_st *this, uint32_t index, uv_fd_st *dest) {
 		}
 		uv_w25q128_read(this, addr, sizeof(*dest), dest);
 	}
+	unlock();
 	return ret;
 }
 
 
 bool uv_exmem_delete(uv_w25q128_st *this, char *filename) {
 	bool ret = false;
+	lock();
 	uv_fd_st file;
 	while (uv_exmem_find(this, filename, &file)) {
 		ret = true;
@@ -574,6 +670,7 @@ bool uv_exmem_delete(uv_w25q128_st *this, char *filename) {
 				addr - sizeof(file),
 				&file, sizeof(file));
 	}
+	unlock();
 	return ret;
 }
 
