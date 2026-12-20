@@ -126,12 +126,15 @@ static void set_value(void *me, int32_t value, bool forced_update) {
 						(this->unit) ? this->unit : "");
 			}
 			else {
-				strcpy(format, "%i.%0");
+				// the sign is printed separately: it would get lost from
+				// values between -1 and 0, and the decimals are unsigned
+				strcpy(format, "%s%u.%0");
 				sprintf(format + strlen(format), "%u", decimals);
 				strcat(format, "u %s");
 
-				sprintf(this->str, format, (int) (value / this->divider),
-						(unsigned int) ((value % this->divider) / decimal_div),
+				sprintf(this->str, format, (value < 0) ? "-" : "",
+						(unsigned int) (abs(value) / this->divider),
+						(unsigned int) ((abs(value) % this->divider) / decimal_div),
 						(this->unit) ? this->unit : "");
 			}
 		}
