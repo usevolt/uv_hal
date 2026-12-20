@@ -90,6 +90,11 @@ struct   _uv_uiwindow_st {
 	/// @brief: Set to false if window should have a background. That is,
 	/// if the window has any objects whose visibility will be toggled
 	bool transparent;
+#if CONFIG_UI_ENABLEFOCUS
+	/// @brief: While this window is visible, Tab moves the focus only among the
+	/// objects inside it. See uv_uiwindow_set_focus_scope().
+	bool focus_scope;
+#endif
 
 	color_t bg_c;
 	color_t handle_c;
@@ -121,7 +126,8 @@ uv_uiobject_ret_e uv_uiwindow_step(void *me, uint16_t step_ms);
 /// @brief: Moves the keyboard focus to the next object that accepts it, in the
 /// order the objects were added, descending into nested windows and wrapping
 /// around at the end. When nothing is focused yet, the first such object takes
-/// it. Hidden and disabled objects are skipped.
+/// it. Hidden and disabled objects are skipped, and so is everything outside the
+/// top-most visible window marked with uv_uiwindow_set_focus_scope().
 ///
 /// @return: true when the focus actually moved.
 bool uv_uiwindow_focus_next(void *me);
@@ -140,6 +146,17 @@ void uv_uiwindow_clear_focus(void *me);
 /// @brief: Gives the focus to *obj*, taking it from whoever in the same display
 /// held it. This is what a click on a focusable object does.
 void uv_uiwindow_set_focus(void *obj);
+
+
+/// @brief: Returns the object holding the focus in the display *obj* is in, or
+/// NULL when none does. A hidden or disabled object does not count.
+uv_uiobject_st *uv_uiwindow_get_focus(void *obj);
+
+
+/// @brief: Set to true for a window which covers the others: as long as it is
+/// visible, Tab keeps the focus inside it instead of moving it to an object the
+/// user cannot see. An object outside the window loses the focus.
+void uv_uiwindow_set_focus_scope(void *me, bool value);
 
 #endif
 

@@ -130,6 +130,33 @@ void uv_uitextedit_set_text(void *me, const char *text) {
 }
 
 
+void uv_uitextedit_set_focused(void *me, bool focused) {
+#if CONFIG_TARGET_LINUX || CONFIG_TARGET_WIN
+#if CONFIG_UI_ENABLEFOCUS
+	// *editing* follows the focus in step()
+	if (focused && !uv_uiobject_get_focused(this)) {
+		uv_uiwindow_set_focus(this);
+	}
+	else if (!focused) {
+		uv_uiobject_set_focused(this, false);
+	}
+	else {
+	}
+#else
+	if (this->editing != focused) {
+		this->editing = focused;
+		uv_ui_refresh(this);
+	}
+	else {
+	}
+#endif
+#else
+	(void) me;
+	(void) focused;
+#endif
+}
+
+
 void uv_uitextedit_draw(void *me, const uv_bounding_box_st *pbb) {
 	uint16_t x = uv_ui_get_xglobal(this),
 			y = uv_ui_get_yglobal(this);
@@ -285,12 +312,14 @@ static uv_uiobject_ret_e step(void *me, uint16_t step_ms) {
 	// Editing follows the focus. Without this the field Tab moved away from
 	// would keep its cursor blinking and, worse, keep draining the key queue -
 	// swallowing the next Tab before the display could act on it.
-	// Command-line fields are focused by their owner, not by the traversal.
-	if (!cmdline &&
-			(this->editing != uv_uiobject_get_focused(this))) {
+	if (this->editing != uv_uiobject_get_focused(this)) {
 		this->editing = uv_uiobject_get_focused(this);
 		this->blink_ms = 0;
-		if (this->editing) {
+		if (cmdline) {
+			// the typed line is kept as it was left, and it is committed by enter
+			// only
+		}
+		else if (this->editing) {
 			// start at the end of the value, which is where typing continues
 			this->cursor = strlen(this->buffer);
 			// drop anything typed before this field took the focus
@@ -499,8 +528,18 @@ static uv_uiobject_ret_e step(void *me, uint16_t step_ms) {
 
 static void touch(void *me, uv_touch_st *touch) {
 #if CONFIG_TARGET_LINUX || CONFIG_TARGET_WIN
-	// command-line fields are focused by the application, not by clicks
 	if ((this->flags & UITEXTEDIT_FLAG_CMDLINE) != 0) {
+#if CONFIG_UI_ENABLEFOCUS
+		// takes the focus back from an object Tab moved it to
+		if (touch->action == TOUCH_CLICKED) {
+			touch->action = TOUCH_NONE;
+			uv_uitextedit_set_focused(this, true);
+		}
+		else {
+		}
+#else
+		// focused by the application, not by clicks
+#endif
 		return;
 	}
 #endif

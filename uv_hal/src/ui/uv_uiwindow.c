@@ -228,6 +228,7 @@ void uv_uiwindow_init(void *me, uv_uiobject_st **const object_array,
 #if CONFIG_UI_ENABLEFOCUS
 	// marks this as something the focus traversal may descend into
 	((uv_uiobject_st*) this)->is_window = true;
+	this->focus_scope = false;
 #endif
 }
 
@@ -243,6 +244,11 @@ void uv_uiwindow_add(void *me, void *object, uv_bounding_box_st *bb) {
 	else {
 		uv_bounding_box_init(&((uv_uiobject_st*) object)->bb, bb->x, bb->y, bb->width, bb->height);
 		((uv_uiobject_st*) object)->parent = this;
+#if CONFIG_UI_ENABLEFOCUS
+		// the focus held before the object was taken off the display may have been
+		// given to another one since
+		((uv_uiobject_st*) object)->focused = false;
+#endif
 		uv_ui_refresh(object);
 		this->objects[this->objects_count++] = object;
 		// grow the content bounding box to encompass this child (measured from the
@@ -593,16 +599,54 @@ static void focus_walk(uv_uiwindow_st *win, uiwindow_focus_st *w) {
 }
 
 
-/// @brief: Shared by the two directions: walks the tree, then hands the focus
-/// to *target*.
+/// @brief: Returns the top-most visible window of *win*'s tree which keeps the
+/// focus inside it, or NULL when there is none.
+static uv_uiwindow_st *focus_scope_find(uv_uiwindow_st *win) {
+	uv_uiwindow_st *ret = NULL;
+	// the last object is the top-most one
+	for (int16_t i = win->objects_count - 1; (i >= 0) && (ret == NULL); i--) {
+		uv_uiobject_st *obj = (uv_uiobject_st*) win->objects[i];
+		if ((obj != NULL) && obj->visible && obj->is_window) {
+			ret = focus_scope_find((uv_uiwindow_st*) obj);
+			if ((ret == NULL) && ((uv_uiwindow_st*) obj)->focus_scope) {
+				ret = (uv_uiwindow_st*) obj;
+			}
+			else {
+			}
+		}
+		else {
+		}
+	}
+	return ret;
+}
+
+
+/// @brief: Takes the focus from every object of *win*'s tree. The hidden ones are
+/// included: one left focused would hold the focus beside another once shown.
+static void focus_clear_all(uv_uiwindow_st *win) {
+	for (int16_t i = 0; i < win->objects_count; i++) {
+		uv_uiobject_st *obj = (uv_uiobject_st*) win->objects[i];
+		if (obj != NULL) {
+			uv_uiobject_set_focused(obj, false);
+			if (obj->is_window) {
+				focus_clear_all((uv_uiwindow_st*) obj);
+			}
+			else {
+			}
+		}
+		else {
+		}
+	}
+}
+
+
+/// @brief: Shared by the two directions: hands the focus to *target*.
 static bool focus_move(uv_uiobject_st *current, uv_uiobject_st *target) {
 	bool ret = false;
 	if ((target != NULL) &&
 			(target != current)) {
-		if (current != NULL) {
-			uv_uiobject_set_focused(current, false);
-		}
-		uv_uiobject_set_focused(target, true);
+		// not just from *current*: an object outside the focus scope may have it
+		uv_uiwindow_set_focus(target);
 		ret = true;
 	}
 	else {
@@ -614,7 +658,8 @@ static bool focus_move(uv_uiobject_st *current, uv_uiobject_st *target) {
 
 bool uv_uiwindow_focus_next(void *me) {
 	uiwindow_focus_st w = { 0 };
-	focus_walk(me, &w);
+	uv_uiwindow_st *scope = focus_scope_find(me);
+	focus_walk((scope != NULL) ? scope : me, &w);
 
 	// after the last one, wrap around to the first
 	uv_uiobject_st *target = (w.next != NULL) ? w.next : w.first;
@@ -624,7 +669,8 @@ bool uv_uiwindow_focus_next(void *me) {
 
 bool uv_uiwindow_focus_prev(void *me) {
 	uiwindow_focus_st w = { 0 };
-	focus_walk(me, &w);
+	uv_uiwindow_st *scope = focus_scope_find(me);
+	focus_walk((scope != NULL) ? scope : me, &w);
 
 	// before the first one, wrap around to the last. With nothing focused this
 	// also lands on the last, which is what stepping backwards into a form
@@ -653,11 +699,31 @@ void uv_uiwindow_set_focus(void *obj) {
 
 
 void uv_uiwindow_clear_focus(void *me) {
+	focus_clear_all(me);
+}
+
+
+uv_uiobject_st *uv_uiwindow_get_focus(void *obj) {
 	uiwindow_focus_st w = { 0 };
-	focus_walk(me, &w);
-	if (w.current != NULL) {
-		uv_uiobject_set_focused(w.current, false);
+	focus_walk(focus_root(obj), &w);
+	return w.current;
+}
+
+
+void uv_uiwindow_set_focus_scope(void *me, bool value) {
+	if (value && !this->focus_scope) {
+		uiwindow_focus_st w = { 0 };
+		focus_walk(me, &w);
+		if (w.current == NULL) {
+			uv_uiwindow_clear_focus(focus_root(me));
+		}
+		else {
+			// the focus is in this window already
+		}
 	}
+	else {
+	}
+	this->focus_scope = value;
 }
 
 #endif

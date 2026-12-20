@@ -93,7 +93,9 @@ static inline char *uv_uibutton_get_text(void *me) {
 }
 
 
-/// @brief: Returns true if the button was clicked
+/// @brief: Returns true if the button was clicked, i.e. released at the same
+/// position where it was pressed. A press which has
+/// turned into a long press (CONFIG_UI_BUTTON_LONGPRESS_DELAY_MS) is not a click.
 static inline bool uv_uibutton_clicked(void *me) {
 	return this->state == UIBUTTON_CLICKED;
 }
@@ -103,6 +105,7 @@ static inline bool uv_uibutton_clicked(void *me) {
 bool uv_uibutton_is_down(void *me);
 
 /// @brief: Returns true if the button was long pressed
+/// Releasing the button after that is not a click.
 static inline bool uv_uibutton_long_pressed(void *me) {
 	return this->state == UIBUTTON_LONGPRESSED;
 }

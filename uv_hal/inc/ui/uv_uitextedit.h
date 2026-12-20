@@ -46,11 +46,12 @@ typedef enum {
 	UITEXTEDIT_FLAG_NONE	= 0,
 	/// @brief: Rejects newline characters so the buffer never contains '\n'.
 	UITEXTEDIT_FLAG_ONELINE	= (1u << 0),
-	/// @brief: Command-line mode (host targets). The field's focus is driven by
-	/// the application (uv_uitextedit_set_focused) rather than by clicks: while
-	/// focused it captures every key press and shows a steady (non-blinking)
-	/// cursor, Enter raises uv_uitextedit_submitted() WITHOUT dropping focus, and
-	/// clicks elsewhere never blur it. Used for persistent command lines (e.g. a
+	/// @brief: Command-line mode (host targets). The application gives the field
+	/// the focus (uv_uitextedit_set_focused): while focused it captures every key
+	/// press and shows a steady (non-blinking) cursor, Enter raises
+	/// uv_uitextedit_submitted() WITHOUT dropping focus, and clicks elsewhere
+	/// never blur it. With CONFIG_UI_ENABLEFOCUS Tab and clicks move the focus to
+	/// and from it as for any other object. Used for persistent command lines (e.g. a
 	/// terminal or a log console). On MCU targets this has no effect — the field
 	/// keeps using the on-screen keyboard as usual.
 	UITEXTEDIT_FLAG_CMDLINE	= (1u << 1),
@@ -128,18 +129,13 @@ static inline bool uv_uitextedit_value_changed(void *me) {
 /// @brief: Command-line mode only: sets whether this field currently owns the
 /// keyboard. While focused it captures key presses and draws its cursor; while
 /// not, it is inert and leaves the keys for whichever field is focused (only ever
-/// one at a time). Call every cycle from the owner. No-op on MCU targets.
-static inline void uv_uitextedit_set_focused(void *me, bool focused) {
-#if CONFIG_TARGET_LINUX || CONFIG_TARGET_WIN
-	if (this->editing != focused) {
-		this->editing = focused;
-		uv_ui_refresh(this);
-	}
-#else
-	(void) me;
-	(void) focused;
-#endif
-}
+/// one at a time). No-op on MCU targets.
+///
+/// With CONFIG_UI_ENABLEFOCUS this is the focus of the display, taken from the
+/// object which had it. The field has to be added to its window before. Call it
+/// when the field should become active, not every cycle: that would take the
+/// focus back from what the user moved it to.
+void uv_uitextedit_set_focused(void *me, bool focused);
 
 
 /// @brief: Command-line mode only: returns true for the single cycle in which the
