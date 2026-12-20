@@ -335,8 +335,12 @@ static bool line_info(char *line, char **content, int16_t *indent) {
 /// @brief: Returns a pointer to the ':' which separates the key of *ptr* from
 /// it's value, or NULL if the node doesn't have a key. Only the line which
 /// *ptr* is on is searched.
-static char *find_colon(char *ptr) {
+///
+/// @param flow: true if *ptr* is inside a flow collection ([a, b] or {a: b}),
+/// where a comma ends the node
+static char *find_colon(char *ptr, bool flow) {
 	char *ret = NULL;
+	char *start = ptr;
 	char quote = '\0';
 	int16_t depth = 0;
 
@@ -365,8 +369,13 @@ static char *find_colon(char *ptr) {
 			}
 			depth--;
 		}
-		else if (*ptr == ',' && depth == 0) {
-			// this node ended before a colon was found
+		else if (*ptr == '#' && ptr != start && is_space(ptr[-1])) {
+			// the rest of the line is a comment
+			break;
+		}
+		else if (flow && *ptr == ',' && depth == 0) {
+			// this node ended before a colon was found. Only in a flow
+			// collection: a block key may have commas in it.
 			break;
 		}
 		else if (*ptr == ':' && depth == 0 && (is_space(ptr[1]) || is_eol(ptr[1]) ||
@@ -396,7 +405,7 @@ static char *value_ptr(uv_yaml_node_st node) {
 			p = skip_space(p + 1);
 		}
 		else {
-			char *colon = find_colon(p);
+			char *colon = find_colon(p, node.flow);
 			if (colon != NULL) {
 				p = skip_space(colon + 1);
 			}
@@ -506,7 +515,7 @@ static uv_yaml_node_st first_child(uv_yaml_node_st node) {
 		else if (*value == '[' || *value == '{') {
 			ret = flow_first_child(value);
 		}
-		else if (is_dash(node.ptr) && (is_dash(value) || find_colon(value) != NULL)) {
+		else if (is_dash(node.ptr) && (is_dash(value) || find_colon(value, false) != NULL)) {
 			// a mapping or a sequence which starts on the sequence entry's
 			// own line. The rest of it is written on the following lines,
 			// indented to the same column with this first child.
@@ -627,7 +636,7 @@ uv_yaml_node_st uv_yamlreader_find_child(uv_yaml_node_st parent, const char *chi
 	uv_yaml_node_st child = first_child(parent);
 
 	while (uv_yaml_node_is_valid(child)) {
-		char *colon = is_dash(child.ptr) ? NULL : find_colon(child.ptr);
+		char *colon = is_dash(child.ptr) ? NULL : find_colon(child.ptr, child.flow);
 		if (colon != NULL) {
 			char *key = child.ptr;
 			unsigned int key_len = (unsigned int) (colon - key);
@@ -698,7 +707,7 @@ bool uv_yamlreader_get_obj_name(uv_yaml_node_st node, char *dest, unsigned int d
 
 	if (node.ptr != NULL && dest != NULL && dest_length != 0) {
 		char *colon = (is_root(node) || is_dash(node.ptr)) ?
-				NULL : find_colon(node.ptr);
+				NULL : find_colon(node.ptr, node.flow);
 		unsigned int len = 0;
 		char *key = node.ptr;
 
@@ -755,7 +764,7 @@ uv_yaml_types_e uv_yamlreader_get_type(uv_yaml_node_st node) {
 			// a sequence which starts on the sequence entry's own line
 			ret = YAML_SEQ;
 		}
-		else if (is_dash(node.ptr) && find_colon(value) != NULL) {
+		else if (is_dash(node.ptr) && find_colon(value, false) != NULL) {
 			// a mapping which starts on the sequence entry's own line
 			ret = YAML_MAP;
 		}
