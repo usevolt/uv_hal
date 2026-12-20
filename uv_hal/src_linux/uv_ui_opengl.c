@@ -588,7 +588,17 @@ void uv_ui_confwindow_exec(const uv_uistyle_st *style) {
 			break;
 		}
 
-		usleep(step_ms * 1000);
+		// Under a running scheduler the RTOS tick signal interrupts usleep() after
+		// a millisecond or so. The loop then ran some 20 times too fast, and an
+		// ordinary click lasted long enough to be taken for a long press, which
+		// the buttons ignore. uv_init_arg() opens this window before the
+		// scheduler is started, when only usleep() can be used.
+		if (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) {
+			uv_rtos_task_delay(step_ms);
+		}
+		else {
+			usleep(step_ms * 1000);
+		}
 	}
 	uv_ui_destroy();
 	printf("Closed the configuration UI\n");
