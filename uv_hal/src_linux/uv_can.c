@@ -318,7 +318,13 @@ static bool popen_read_line(const char *command, char *dest, size_t dest_len) {
 	return ret;
 }
 
-char *uv_can_set_up(bool force_set_up) {
+// True while a task is in uv_can_set_up(). That can take as long as the user
+// takes to type the password, and the other tasks keep running meanwhile.
+static volatile bool setting_up = false;
+
+
+/// @brief: uv_can_set_up() for the one task which holds *setting_up*
+static char *set_up(bool force_set_up) {
 	char *ret = NULL;
 	char cmd[128];
 	int current_baud = this->baudrate;
@@ -379,6 +385,19 @@ char *uv_can_set_up(bool force_set_up) {
 		this->state = CAN_STATE_FAULT;
 	}
 
+	return ret;
+}
+
+
+char *uv_can_set_up(bool force_set_up) {
+	// one at a time: a second one would ask for the password again. It waits
+	// and then finds the interface up. Nobody can hold this before the scheduler
+	// is started, so the delay is never called without it.
+	while (__atomic_exchange_n(&setting_up, true, __ATOMIC_ACQ_REL)) {
+		uv_rtos_task_delay(10);
+	}
+	char *ret = set_up(force_set_up);
+	__atomic_store_n(&setting_up, false, __ATOMIC_RELEASE);
 	return ret;
 }
 
@@ -691,11 +710,18 @@ uv_errors_e uv_can_add_rx_callback(uv_can_channels_e channel,
 static uv_errors_e uv_can_send_message(uv_can_channels_e channel, uv_can_message_st* message) {
 	uv_errors_e ret = ERR_NONE;
 
-	if (this->state == CAN_STATE_INIT) {
+	if (setting_up) {
+		// another task is bringing the interface up. Waiting for it here could
+		// stall the HAL task or the UI behind a password dialog.
+		ret = ERR_HARDWARE_NOT_SUPPORTED;
+	}
+	else if (this->state == CAN_STATE_INIT) {
 		uv_can_set_up(false);
 	}
+	else {
+	}
 
-	if (this->state == CAN_STATE_OPEN) {
+	if ((ret == ERR_NONE) && (this->state == CAN_STATE_OPEN)) {
 		int retval;
 		struct can_frame frame;
 		frame.can_id = message->id | ((message->type == CAN_EXT) ? CAN_EFF_FLAG : 0);
