@@ -52,7 +52,7 @@ typedef struct {
 	bool show_alt;
 } keyb_key_st;
 
-/// @brief: Lists all characters shown on the keyboard, line by line.
+/// @brief: Lists all characters shown on the letter page, line by line.
 /// *space* is the only special character which is shown below these
 static const keyb_key_st keys[] = {
 		{"1", "/", true}, {"2", ":", true}, {"3", "\"", true},
@@ -71,7 +71,34 @@ static const keyb_key_st keys[] = {
 		{"m", "M", false}, {"ä", "Ä", false}, {"ö", "Ö", false}
 };
 
+/// @brief: The symbol page, shown in place of *keys* when toggled with the
+/// page key. The number row is the same as on the letter page. Together with its
+/// shifted characters every printable ASCII symbol can be typed, which is
+/// what passwords need. The last line repeats the most common ones of the
+/// number row, so that they don't need shift here.
+static const keyb_key_st symbol_keys[] = {
+		{"1", "/", true}, {"2", ":", true}, {"3", "\"", true},
+		{"4", "?", true}, {"5", "=", true}, {"6", ".", true},
+		{"7", "-", true}, {"8", "_", true}, {"9", "@", true},
+		{"0", "&", true},
+		{"!", "!", false}, {"#", "#", false}, {"+", "+", false},
+		{"*", "*", false}, {"%", "%", false}, {"$", "$", false},
+		{"(", "(", false}, {")", ")", false}, {",", ",", false},
+		{";", ";", false},
+		{"'", "'", false}, {"`", "`", false}, {"^", "^", false},
+		{"~", "~", false}, {"|", "|", false}, {"\\", "\\", false},
+		{"<", "<", false}, {">", ">", false}, {"å", "Å", false},
+		{"[", "[", false}, {"]", "]", false}, {"{", "{", false},
+		{"}", "}", false}, {".", ".", false}, {"-", "-", false},
+		{"_", "_", false}, {"@", "@", false}, {"/", "/", false}
+};
+
 #define KEY_COUNT			((int16_t) (sizeof(keys) / sizeof(keys[0])))
+
+// the pages share the layout, so they have to have the same number of keys
+_Static_assert(sizeof(symbol_keys) == sizeof(keys),
+		"The keyboard pages have a different number of keys");
+
 
 typedef struct {
 	EXTENDS(uv_uidisplay_st);
@@ -83,6 +110,8 @@ typedef struct {
 	/// the user touching shift. Kept apart from *shift* so that the number row
 	/// still gives the digits, and not the shifted URL specials, at that point.
 	bool autocaps;
+	/// @brief: True when the symbol page is shown instead of the letters
+	bool symbols;
 	/// @brief: The key currently held down, drawn pressed. KEY_NONE when the
 	/// screen is not touched.
 	int16_t pressed;
@@ -134,7 +163,9 @@ enum {
 	KEY_SHIFT = 1000,
 	KEY_BACKSPACE,
 	KEY_ENTER,
-	KEY_SPACE
+	KEY_SPACE,
+	/// @brief: switches between the letter and the symbol page
+	KEY_PAGE
 };
 
 
@@ -164,7 +195,8 @@ static void key_geometry(int16_t key, int16_t *x, int16_t *y,
 	uint8_t line;
 	int16_t line_start = 0;
 
-	if (key == KEY_SPACE) {
+	if ((key == KEY_SPACE) ||
+			(key == KEY_PAGE)) {
 		line = LINE_COUNT - 1;
 	}
 	else if (key == KEY_BACKSPACE) {
@@ -184,8 +216,12 @@ static void key_geometry(int16_t key, int16_t *x, int16_t *y,
 	*h = BUTTON_H;
 
 	if (key == KEY_SPACE) {
-		*x = LCD_WPPT(100);
-		*w = LCD_WPPT(800);
+		*x = LCD_WPPT(150);
+		*w = LCD_WPPT(750);
+	}
+	else if (key == KEY_PAGE) {
+		*x = 0;
+		*w = LCD_WPPT(150);
 	}
 	else if ((key == KEY_BACKSPACE) ||
 			(key == KEY_SHIFT)) {
@@ -210,10 +246,17 @@ static void key_geometry(int16_t key, int16_t *x, int16_t *y,
 
 
 
+/// @brief: Returns the character key *index* of the page that is shown
+static const keyb_key_st *page_key(int16_t index) {
+	return this->symbols ? &symbol_keys[index] : &keys[index];
+}
+
+
+
 /// @brief: Returns the text which the character key *index* inserts in the
 /// current shift state.
 static const char *key_text(int16_t index) {
-	const keyb_key_st *key = &keys[index];
+	const keyb_key_st *key = page_key(index);
 	// The automatic upper case of the first character applies to the letters
 	// only: on the number row shift picks the URL special instead, and nobody
 	// asks for that by just opening the keyboard.
@@ -311,11 +354,12 @@ static void draw(void *me, const uv_bounding_box_st *pbb) {
 
 	// draw character buttons
 	for (int16_t i = 0; i < KEY_COUNT; i++) {
+		const keyb_key_st *key = page_key(i);
 		const char *text = key_text(i);
 		const char *alt = NULL;
-		if (keys[i].show_alt) {
+		if (key->show_alt) {
 			// the alternative of whichever character the key inserts now
-			alt = (text == keys[i].normal) ? keys[i].shifted : keys[i].normal;
+			alt = (text == key->normal) ? key->shifted : key->normal;
 		}
 		draw_key(i, text, alt, false);
 	}
@@ -325,6 +369,8 @@ static void draw(void *me, const uv_bounding_box_st *pbb) {
 	draw_key(KEY_ENTER, "Enter", NULL, false);
 	draw_key(KEY_SHIFT, "Shift", NULL, this->shift || this->autocaps);
 	draw_key(KEY_SPACE, "Space", NULL, false);
+	// named after the page it switches to
+	draw_key(KEY_PAGE, this->symbols ? "ABC" : "!#+", NULL, false);
 
 	// draw touch indicator
 	uv_uidisplay_draw_touch_ind(this);
@@ -348,7 +394,7 @@ static bool key_hit(int16_t key, int16_t tx, int16_t ty) {
 /// @brief: Returns the key at (*tx*, *ty*), or KEY_NONE if the point hits none
 static int16_t key_at(int16_t tx, int16_t ty) {
 	static const int16_t wide_keys[] = {
-			KEY_BACKSPACE, KEY_ENTER, KEY_SHIFT, KEY_SPACE
+			KEY_BACKSPACE, KEY_ENTER, KEY_SHIFT, KEY_SPACE, KEY_PAGE
 	};
 	int16_t ret = KEY_NONE;
 	for (int16_t i = 0; i < KEY_COUNT; i++) {
@@ -471,6 +517,9 @@ static void key_clicked(int16_t key) {
 			this->shift = !this->shift;
 		}
 	}
+	else if (key == KEY_PAGE) {
+		this->symbols = !this->symbols;
+	}
 	else if (key == KEY_BACKSPACE) {
 		if (this->buffer[0] == '\0') {
 			// first character defaults to uppercase
@@ -521,6 +570,7 @@ bool uv_uikeyboard_show(const char *title, char *buffer,
 	uv_uiobject_set_draw_callb(this, &draw);
 	this->shift = false;
 	this->autocaps = true;
+	this->symbols = false;
 	this->pressed = KEY_NONE;
 	this->title = title;
 	this->buffer = buffer;
